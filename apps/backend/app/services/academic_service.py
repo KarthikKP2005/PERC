@@ -1,0 +1,921 @@
+import uuid
+from datetime import date, datetime, timezone
+from typing import List, Optional
+
+from fastapi import HTTPException, status
+from sqlalchemy import distinct, func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.models import (
+    Chapter,
+    Concept,
+    ConceptTeachingProgress,
+    LearningMaterial,
+    ParentProfile,
+    SchoolClass,
+    StudentParentMapping,
+    StudentProfile,
+    StudentSubjectMapping,
+    Subject,
+    TeacherProfile,
+    TeacherStudentMapping,
+    User,
+)
+from app.schemas.academic import (
+    ChapterCreate,
+    ChapterUpdate,
+    ClassCreate,
+    ClassUpdate,
+    ConceptCreate,
+    ConceptOut,
+    ConceptUpdate,
+    LearningMaterialCreate,
+    LearningMaterialUpdate,
+    StudentAcademicBundleOut,
+    StudentChapterDetailOut,
+    StudentConceptDetailOut,
+    StudentCreate,
+    StudentMaterialOut,
+    StudentOut,
+    StudentStatusUpdate,
+    StudentSubjectMappingCreate,
+    StudentSubjectMappingOut,
+    SubjectCreate,
+    SubjectUpdate,
+    TeacherAcademicBundleOut,
+    TeacherAssignedStudentOut,
+    TeacherCreate,
+    TeacherOut,
+    TeacherStudentAllocationCreate,
+    TeacherStudentAllocationOut,
+    TeachingStatusOut,
+    TeachingStatusUpdate,
+)
+from app.services.storage_service import create_signed_material_url
+
+
+def _get_or_404(db: Session, model, entity_id: uuid.UUID, label: str):
+    obj = db.get(model, entity_id)
+    if obj is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{label} not found.")
+    return obj
+
+
+# ------------------------------------------------------------------------------
+# Classes & Subjects
+# ------------------------------------------------------------------------------
+def list_classes(db: Session) -> List[SchoolClass]:
+    return list(db.scalars(select(SchoolClass).order_by(SchoolClass.academic_year.desc(), SchoolClass.name.asc())).all())
+
+
+def create_class(db: Session, payload: ClassCreate) -> SchoolClass:
+    obj = SchoolClass(**payload.model_dump())
+    db.add(obj)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Class already exists for that board and academic year.") from exc
+    db.refresh(obj)
+    return obj
+
+
+def update_class(db: Session, class_id: uuid.UUID, payload: ClassUpdate) -> SchoolClass:
+    obj = _get_or_404(db, SchoolClass, class_id, "Class")
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        setattr(obj, k, v)
+    db.commit()
+    db.refresh(obj)
+    return obj
+
+
+def list_subjects(db: Session, class_id: Optional[uuid.UUID] = None) -> List[Subject]:
+    stmt = select(Subject).order_by(Subject.name.asc())
+    if class_id:
+        stmt = stmt.where(Subject.class_id == class_id)
+    return list(db.scalars(stmt).all())
+
+
+def create_subject(db: Session, payload: SubjectCreate) -> Subject:
+    _get_or_404(db, SchoolClass, payload.class_id, "Class")
+    obj = Subject(**payload.model_dump())
+    db.add(obj)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Subject code already exists for this class.") from exc
+    db.refresh(obj)
+    return obj
+
+
+def update_subject(db: Session, subject_id: uuid.UUID, payload: SubjectUpdate) -> Subject:
+    obj = _get_or_404(db, Subject, subject_id, "Subject")
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        setattr(obj, k, v)
+    db.commit()
+    db.refresh(obj)
+    return obj
+
+
+# ------------------------------------------------------------------------------
+# Chapters & Concepts (Admin Management)
+# ------------------------------------------------------------------------------
+def list_chapters(db: Session, subject_id: Optional[uuid.UUID] = None) -> List[Chapter]:
+    stmt = select(Chapter).order_by(Chapter.chapter_number.asc())
+    if subject_id:
+        stmt = stmt.where(Chapter.subject_id == subject_id)
+    return list(db.scalars(stmt).all())
+
+
+def create_chapter(db: Session, payload: ChapterCreate) -> Chapter:
+    _get_or_404(db, Subject, payload.subject_id, "Subject")
+    obj = Chapter(**payload.model_dump())
+    db.add(obj)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Chapter number already exists in this subject.") from exc
+    db.refresh(obj)
+    return obj
+
+
+def update_chapter(db: Session, chapter_id: uuid.UUID, payload: ChapterUpdate) -> Chapter:
+    obj = _get_or_404(db, Chapter, chapter_id, "Chapter")
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        setattr(obj, k, v)
+    db.commit()
+    db.refresh(obj)
+    return obj
+
+
+def list_concepts(db: Session, chapter_id: Optional[uuid.UUID] = None) -> List[Concept]:
+    stmt = select(Concept).order_by(Concept.order_index.asc())
+    if chapter_id:
+        stmt = stmt.where(Concept.chapter_id == chapter_id)
+    return list(db.scalars(stmt).all())
+
+
+def create_concept(db: Session, payload: ConceptCreate) -> Concept:
+    _get_or_404(db, Chapter, payload.chapter_id, "Chapter")
+    obj = Concept(**payload.model_dump())
+    db.add(obj)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Concept order index already exists in this chapter.") from exc
+    db.refresh(obj)
+    return obj
+
+
+def update_concept(db: Session, concept_id: uuid.UUID, payload: ConceptUpdate) -> Concept:
+    obj = _get_or_404(db, Concept, concept_id, "Concept")
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        setattr(obj, k, v)
+    db.commit()
+    db.refresh(obj)
+    return obj
+
+
+# ------------------------------------------------------------------------------
+# Learning Materials (Admin & Scoped Teacher)
+# ------------------------------------------------------------------------------
+def list_materials_admin(db: Session, chapter_id: Optional[uuid.UUID] = None) -> List[LearningMaterial]:
+    stmt = select(LearningMaterial).order_by(LearningMaterial.created_at.desc())
+    if chapter_id:
+        stmt = stmt.where(LearningMaterial.chapter_id == chapter_id)
+    return list(db.scalars(stmt).all())
+
+
+def create_material_admin(db: Session, admin_user: User, payload: LearningMaterialCreate) -> LearningMaterial:
+    chapter = _get_or_404(db, Chapter, payload.chapter_id, "Chapter")
+    if payload.concept_id:
+        concept = _get_or_404(db, Concept, payload.concept_id, "Concept")
+        if concept.chapter_id != chapter.id:
+            raise HTTPException(status_code=400, detail="Concept does not belong to the selected chapter.")
+    obj = LearningMaterial(**payload.model_dump(), uploaded_by=admin_user.id)
+    db.add(obj)
+    db.commit()
+    db.refresh(obj)
+    return obj
+
+
+def update_material_admin(db: Session, material_id: uuid.UUID, payload: LearningMaterialUpdate) -> LearningMaterial:
+    obj = _get_or_404(db, LearningMaterial, material_id, "LearningMaterial")
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        setattr(obj, k, v)
+    db.commit()
+    db.refresh(obj)
+    return obj
+
+
+# ------------------------------------------------------------------------------
+# Students, Teachers & Allocations (Admin)
+# ------------------------------------------------------------------------------
+def list_students(db: Session) -> List[StudentOut]:
+    rows = db.execute(
+        select(StudentProfile, User, SchoolClass.name)
+        .join(User, StudentProfile.user_id == User.id)
+        .outerjoin(SchoolClass, StudentProfile.class_id == SchoolClass.id)
+        .order_by(User.full_name.asc())
+    ).all()
+
+    results: List[StudentOut] = []
+    for sp, u, class_name in rows:
+        subject_ids = list(
+            db.scalars(
+                select(StudentSubjectMapping.subject_id).where(
+                    StudentSubjectMapping.student_id == sp.id,
+                    StudentSubjectMapping.is_active.is_(True),
+                )
+            ).all()
+        )
+        parent_names = list(
+            db.scalars(
+                select(User.full_name)
+                .join(ParentProfile, ParentProfile.user_id == User.id)
+                .join(StudentParentMapping, StudentParentMapping.parent_id == ParentProfile.id)
+                .where(StudentParentMapping.student_id == sp.id)
+            ).all()
+        )
+        results.append(
+            StudentOut(
+                student_id=sp.id,
+                user_id=u.id,
+                email=u.email,
+                full_name=u.full_name,
+                phone=u.phone,
+                class_id=sp.class_id,
+                class_name=class_name,
+                academic_year=sp.academic_year,
+                batch_name=sp.batch_name,
+                roll_number=sp.roll_number,
+                joining_date=sp.joining_date,
+                is_active=u.is_active,
+                subject_ids=subject_ids,
+                parent_names=parent_names,
+            )
+        )
+    return results
+
+
+def create_student(db: Session, payload: StudentCreate) -> StudentOut:
+    school_class = _get_or_404(db, SchoolClass, payload.class_id, "Class")
+    if db.scalar(select(User).where(User.email == payload.email.lower())):
+        raise HTTPException(status_code=409, detail="A user with this email already exists.")
+
+    user = User(
+        id=payload.auth_user_id or uuid.uuid4(),
+        email=payload.email.lower(),
+        full_name=payload.full_name,
+        phone=payload.phone,
+        role="student",
+        is_active=True,
+    )
+    db.add(user)
+    db.flush()
+
+    student = StudentProfile(
+        user_id=user.id,
+        class_id=school_class.id,
+        academic_year=payload.academic_year,
+        batch_name=payload.batch_name,
+        roll_number=payload.roll_number,
+        joining_date=payload.joining_date or date.today(),
+    )
+    db.add(student)
+    db.flush()
+
+    for subj_id in payload.subject_ids:
+        subj = _get_or_404(db, Subject, subj_id, "Subject")
+        db.add(
+            StudentSubjectMapping(
+                student_id=student.id,
+                subject_id=subj.id,
+                academic_year=payload.academic_year,
+                is_active=True,
+            )
+        )
+
+    parent_names: List[str] = []
+    if payload.parent:
+        parent_user = db.scalar(select(User).where(User.email == payload.parent.email.lower()))
+        if parent_user is None:
+            parent_user = User(
+                id=uuid.uuid4(),
+                email=payload.parent.email.lower(),
+                full_name=payload.parent.full_name,
+                phone=payload.parent.phone,
+                role="parent",
+                is_active=True,
+            )
+            db.add(parent_user)
+            db.flush()
+        elif parent_user.role != "parent":
+            raise HTTPException(status_code=400, detail="Provided parent email belongs to a non-parent user.")
+
+        parent_profile = db.scalar(select(ParentProfile).where(ParentProfile.user_id == parent_user.id))
+        if parent_profile is None:
+            parent_profile = ParentProfile(user_id=parent_user.id)
+            db.add(parent_profile)
+            db.flush()
+
+        db.add(
+            StudentParentMapping(
+                student_id=student.id,
+                parent_id=parent_profile.id,
+                relationship_type=payload.parent.relationship,
+                is_primary=True,
+            )
+        )
+        parent_names.append(parent_user.full_name)
+
+    db.commit()
+    return StudentOut(
+        student_id=student.id,
+        user_id=user.id,
+        email=user.email,
+        full_name=user.full_name,
+        phone=user.phone,
+        class_id=school_class.id,
+        class_name=school_class.name,
+        academic_year=student.academic_year,
+        batch_name=student.batch_name,
+        roll_number=student.roll_number,
+        joining_date=student.joining_date,
+        is_active=user.is_active,
+        subject_ids=payload.subject_ids,
+        parent_names=parent_names,
+    )
+
+
+def update_student_status(db: Session, student_id: uuid.UUID, payload: StudentStatusUpdate) -> StudentOut:
+    student = _get_or_404(db, StudentProfile, student_id, "Student")
+    user = _get_or_404(db, User, student.user_id, "User")
+    if payload.is_active is not None:
+        user.is_active = payload.is_active
+    if payload.class_id is not None:
+        _get_or_404(db, SchoolClass, payload.class_id, "Class")
+        student.class_id = payload.class_id
+    if payload.batch_name is not None:
+        student.batch_name = payload.batch_name
+    db.commit()
+
+    return next(s for s in list_students(db) if s.student_id == student_id)
+
+
+def list_teachers(db: Session) -> List[TeacherOut]:
+    rows = db.execute(
+        select(TeacherProfile, User).join(User, TeacherProfile.user_id == User.id).order_by(User.full_name.asc())
+    ).all()
+    results: List[TeacherOut] = []
+    for tp, u in rows:
+        count = (
+            db.scalar(
+                select(func.count(distinct(TeacherStudentMapping.student_id))).where(
+                    TeacherStudentMapping.teacher_id == tp.id,
+                    TeacherStudentMapping.is_active.is_(True),
+                )
+            )
+            or 0
+        )
+        results.append(
+            TeacherOut(
+                teacher_id=tp.id,
+                user_id=u.id,
+                email=u.email,
+                full_name=u.full_name,
+                phone=u.phone,
+                employee_code=tp.employee_code,
+                subject_expertise=tp.subject_expertise or [],
+                qualification=tp.qualification,
+                is_active=u.is_active,
+                assigned_student_count=count,
+            )
+        )
+    return results
+
+
+def create_teacher(db: Session, payload: TeacherCreate) -> TeacherOut:
+    if db.scalar(select(User).where(User.email == payload.email.lower())):
+        raise HTTPException(status_code=409, detail="A user with this email already exists.")
+    user = User(
+        id=payload.auth_user_id or uuid.uuid4(),
+        email=payload.email.lower(),
+        full_name=payload.full_name,
+        phone=payload.phone,
+        role="teacher",
+        is_active=True,
+    )
+    db.add(user)
+    db.flush()
+    tp = TeacherProfile(
+        user_id=user.id,
+        employee_code=payload.employee_code,
+        subject_expertise=payload.subject_expertise,
+        qualification=payload.qualification,
+    )
+    db.add(tp)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Employee code already exists.") from exc
+    return TeacherOut(
+        teacher_id=tp.id,
+        user_id=user.id,
+        email=user.email,
+        full_name=user.full_name,
+        phone=user.phone,
+        employee_code=tp.employee_code,
+        subject_expertise=tp.subject_expertise or [],
+        qualification=tp.qualification,
+        is_active=user.is_active,
+        assigned_student_count=0,
+    )
+
+
+def list_teacher_student_allocations(db: Session) -> List[TeacherStudentAllocationOut]:
+    rows = db.execute(
+        select(TeacherStudentMapping, Subject.name)
+        .join(Subject, TeacherStudentMapping.subject_id == Subject.id)
+        .order_by(TeacherStudentMapping.created_at.desc())
+    ).all()
+    results: List[TeacherStudentAllocationOut] = []
+    for m, subj_name in rows:
+        t_name = db.scalar(
+            select(User.full_name).join(TeacherProfile, TeacherProfile.user_id == User.id).where(TeacherProfile.id == m.teacher_id)
+        ) or ""
+        s_name = db.scalar(
+            select(User.full_name).join(StudentProfile, StudentProfile.user_id == User.id).where(StudentProfile.id == m.student_id)
+        ) or ""
+        results.append(
+            TeacherStudentAllocationOut(
+                id=m.id,
+                teacher_id=m.teacher_id,
+                teacher_name=t_name,
+                student_id=m.student_id,
+                student_name=s_name,
+                subject_id=m.subject_id,
+                subject_name=subj_name,
+                academic_year=m.academic_year,
+                is_active=m.is_active,
+            )
+        )
+    return results
+
+
+def allocate_teacher_student(db: Session, payload: TeacherStudentAllocationCreate) -> TeacherStudentAllocationOut:
+    _get_or_404(db, TeacherProfile, payload.teacher_id, "Teacher")
+    _get_or_404(db, StudentProfile, payload.student_id, "Student")
+    _get_or_404(db, Subject, payload.subject_id, "Subject")
+
+    existing = db.scalar(
+        select(TeacherStudentMapping).where(
+            TeacherStudentMapping.teacher_id == payload.teacher_id,
+            TeacherStudentMapping.student_id == payload.student_id,
+            TeacherStudentMapping.subject_id == payload.subject_id,
+        )
+    )
+    if existing:
+        existing.is_active = True
+        existing.academic_year = payload.academic_year
+    else:
+        existing = TeacherStudentMapping(**payload.model_dump(), is_active=True)
+        db.add(existing)
+    db.commit()
+    return next(a for a in list_teacher_student_allocations(db) if a.id == existing.id)
+
+
+def deactivate_teacher_student_allocation(db: Session, allocation_id: uuid.UUID) -> None:
+    obj = _get_or_404(db, TeacherStudentMapping, allocation_id, "Allocation")
+    obj.is_active = False
+    db.commit()
+
+
+def list_student_subject_mappings(db: Session, student_id: Optional[uuid.UUID] = None) -> List[StudentSubjectMappingOut]:
+    stmt = (
+        select(StudentSubjectMapping, User.full_name, Subject.name)
+        .join(StudentProfile, StudentSubjectMapping.student_id == StudentProfile.id)
+        .join(User, StudentProfile.user_id == User.id)
+        .join(Subject, StudentSubjectMapping.subject_id == Subject.id)
+    )
+    if student_id:
+        stmt = stmt.where(StudentSubjectMapping.student_id == student_id)
+    rows = db.execute(stmt).all()
+    return [
+        StudentSubjectMappingOut(
+            id=m.id,
+            student_id=m.student_id,
+            student_name=s_name,
+            subject_id=m.subject_id,
+            subject_name=subj_name,
+            academic_year=m.academic_year,
+            is_active=m.is_active,
+        )
+        for m, s_name, subj_name in rows
+    ]
+
+
+def map_student_subject(db: Session, payload: StudentSubjectMappingCreate) -> StudentSubjectMappingOut:
+    _get_or_404(db, StudentProfile, payload.student_id, "Student")
+    _get_or_404(db, Subject, payload.subject_id, "Subject")
+
+    existing = db.scalar(
+        select(StudentSubjectMapping).where(
+            StudentSubjectMapping.student_id == payload.student_id,
+            StudentSubjectMapping.subject_id == payload.subject_id,
+        )
+    )
+    if existing:
+        existing.is_active = True
+        existing.academic_year = payload.academic_year
+    else:
+        existing = StudentSubjectMapping(**payload.model_dump(), is_active=True)
+        db.add(existing)
+    db.commit()
+    return next(m for m in list_student_subject_mappings(db) if m.id == existing.id)
+
+
+def deactivate_student_subject_mapping(db: Session, mapping_id: uuid.UUID) -> None:
+    obj = _get_or_404(db, StudentSubjectMapping, mapping_id, "StudentSubjectMapping")
+    obj.is_active = False
+    db.commit()
+
+
+# ------------------------------------------------------------------------------
+# Scoped Teacher Academic Workflows
+# ------------------------------------------------------------------------------
+def _require_teacher_profile(db: Session, user: User) -> TeacherProfile:
+    tp = db.scalar(select(TeacherProfile).where(TeacherProfile.user_id == user.id))
+    if tp is None:
+        raise HTTPException(status_code=403, detail="Teacher profile not linked to this account.")
+    return tp
+
+
+def _teacher_assigned_subject_ids(db: Session, teacher_id: uuid.UUID) -> List[uuid.UUID]:
+    return list(
+        db.scalars(
+            select(distinct(TeacherStudentMapping.subject_id)).where(
+                TeacherStudentMapping.teacher_id == teacher_id,
+                TeacherStudentMapping.is_active.is_(True),
+            )
+        ).all()
+    )
+
+
+def get_teacher_assigned_students(db: Session, user: User) -> List[TeacherAssignedStudentOut]:
+    tp = _require_teacher_profile(db, user)
+    rows = db.execute(
+        select(TeacherStudentMapping, StudentProfile, User, SchoolClass.name, Subject.name)
+        .join(StudentProfile, TeacherStudentMapping.student_id == StudentProfile.id)
+        .join(User, StudentProfile.user_id == User.id)
+        .outerjoin(SchoolClass, StudentProfile.class_id == SchoolClass.id)
+        .join(Subject, TeacherStudentMapping.subject_id == Subject.id)
+        .where(
+            TeacherStudentMapping.teacher_id == tp.id,
+            TeacherStudentMapping.is_active.is_(True),
+            User.is_active.is_(True),
+        )
+        .order_by(User.full_name.asc())
+    ).all()
+
+    return [
+        TeacherAssignedStudentOut(
+            student_id=sp.id,
+            full_name=u.full_name,
+            email=u.email,
+            class_id=sp.class_id,
+            class_name=c_name,
+            batch_name=sp.batch_name,
+            subject_id=tsm.subject_id,
+            subject_name=subj_name,
+        )
+        for tsm, sp, u, c_name, subj_name in rows
+    ]
+
+
+def get_teacher_academic_bundle(db: Session, user: User) -> TeacherAcademicBundleOut:
+    tp = _require_teacher_profile(db, user)
+    subject_ids = _teacher_assigned_subject_ids(db, tp.id)
+    if not subject_ids:
+        return TeacherAcademicBundleOut(subjects=[], chapters=[], concepts=[], materials=[])
+
+    subjects = list(db.scalars(select(Subject).where(Subject.id.in_(subject_ids), Subject.is_active.is_(True))).all())
+    chapters = list(
+        db.scalars(
+            select(Chapter)
+            .where(Chapter.subject_id.in_(subject_ids), Chapter.is_active.is_(True))
+            .order_by(Chapter.chapter_number.asc())
+        ).all()
+    )
+    chapter_ids = [c.id for c in chapters]
+    concepts_raw = (
+        list(
+            db.scalars(
+                select(Concept)
+                .where(Concept.chapter_id.in_(chapter_ids), Concept.is_active.is_(True))
+                .order_by(Concept.order_index.asc())
+            ).all()
+        )
+        if chapter_ids
+        else []
+    )
+    taught_ids = set(
+        db.scalars(
+            select(ConceptTeachingProgress.concept_id).where(
+                ConceptTeachingProgress.teacher_id == tp.id,
+                ConceptTeachingProgress.is_completed.is_(True),
+            )
+        ).all()
+    )
+    concepts = [
+        ConceptOut(
+            id=c.id,
+            chapter_id=c.chapter_id,
+            order_index=c.order_index,
+            title=c.title,
+            simple_explanation=c.simple_explanation,
+            detailed_explanation=c.detailed_explanation,
+            examples=c.examples,
+            formulas_definitions=c.formulas_definitions,
+            quick_revision_notes=c.quick_revision_notes,
+            syllabus_status=c.syllabus_status,  # type: ignore[arg-type]
+            is_active=c.is_active,
+            is_taught=c.id in taught_ids,
+        )
+        for c in concepts_raw
+    ]
+    materials = (
+        list(
+            db.scalars(
+                select(LearningMaterial)
+                .where(LearningMaterial.chapter_id.in_(chapter_ids))
+                .order_by(LearningMaterial.created_at.desc())
+            ).all()
+        )
+        if chapter_ids
+        else []
+    )
+    return TeacherAcademicBundleOut(subjects=subjects, chapters=chapters, concepts=concepts, materials=materials)
+
+
+def set_teacher_concept_status(
+    db: Session,
+    user: User,
+    concept_id: uuid.UUID,
+    payload: TeachingStatusUpdate,
+) -> TeachingStatusOut:
+    tp = _require_teacher_profile(db, user)
+    concept = _get_or_404(db, Concept, concept_id, "Concept")
+    chapter = _get_or_404(db, Chapter, concept.chapter_id, "Chapter")
+
+    if chapter.subject_id not in _teacher_assigned_subject_ids(db, tp.id):
+        raise HTTPException(status_code=403, detail="You are not assigned to this concept's subject.")
+
+    progress = db.scalar(
+        select(ConceptTeachingProgress).where(
+            ConceptTeachingProgress.teacher_id == tp.id,
+            ConceptTeachingProgress.class_id == payload.class_id,
+            ConceptTeachingProgress.concept_id == concept.id,
+        )
+    )
+    now = datetime.now(timezone.utc) if payload.is_completed else None
+    if progress is None:
+        progress = ConceptTeachingProgress(
+            teacher_id=tp.id,
+            class_id=payload.class_id,
+            concept_id=concept.id,
+            is_completed=payload.is_completed,
+            completed_at=now,
+            notes=payload.notes,
+        )
+        db.add(progress)
+    else:
+        progress.is_completed = payload.is_completed
+        progress.completed_at = now
+        progress.notes = payload.notes
+
+    db.commit()
+    db.refresh(progress)
+    return TeachingStatusOut(
+        concept_id=progress.concept_id,
+        class_id=progress.class_id,
+        is_completed=progress.is_completed,
+        completed_at=progress.completed_at,
+        notes=progress.notes,
+    )
+
+
+def create_material_teacher(db: Session, user: User, payload: LearningMaterialCreate) -> LearningMaterial:
+    tp = _require_teacher_profile(db, user)
+    chapter = _get_or_404(db, Chapter, payload.chapter_id, "Chapter")
+    if chapter.subject_id not in _teacher_assigned_subject_ids(db, tp.id):
+        raise HTTPException(status_code=403, detail="Cannot upload learning materials for an unassigned subject.")
+    if payload.concept_id:
+        concept = _get_or_404(db, Concept, payload.concept_id, "Concept")
+        if concept.chapter_id != chapter.id:
+            raise HTTPException(status_code=400, detail="Concept does not belong to the selected chapter.")
+
+    obj = LearningMaterial(**payload.model_dump(), uploaded_by=user.id)
+    db.add(obj)
+    db.commit()
+    db.refresh(obj)
+    return obj
+
+
+def update_material_teacher(
+    db: Session, user: User, material_id: uuid.UUID, payload: LearningMaterialUpdate
+) -> LearningMaterial:
+    tp = _require_teacher_profile(db, user)
+    obj = _get_or_404(db, LearningMaterial, material_id, "LearningMaterial")
+    chapter = _get_or_404(db, Chapter, obj.chapter_id, "Chapter")
+    if chapter.subject_id not in _teacher_assigned_subject_ids(db, tp.id) or obj.uploaded_by != user.id:
+        raise HTTPException(status_code=403, detail="You can only modify your own materials in assigned subjects.")
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        setattr(obj, k, v)
+    db.commit()
+    db.refresh(obj)
+    return obj
+
+
+# ------------------------------------------------------------------------------
+# Scoped Student Academic View (Day 2 Foundation for Day 3 Learn)
+# ------------------------------------------------------------------------------
+def get_student_academic_bundle(db: Session, user: User) -> StudentAcademicBundleOut:
+    student = db.scalar(select(StudentProfile).where(StudentProfile.user_id == user.id))
+    if student is None:
+        return StudentAcademicBundleOut(subjects=[], chapters=[])
+
+    subject_ids = list(
+        db.scalars(
+            select(StudentSubjectMapping.subject_id).where(
+                StudentSubjectMapping.student_id == student.id,
+                StudentSubjectMapping.is_active.is_(True),
+            )
+        ).all()
+    )
+    if not subject_ids:
+        return StudentAcademicBundleOut(subjects=[], chapters=[])
+
+    subjects = list(db.scalars(select(Subject).where(Subject.id.in_(subject_ids), Subject.is_active.is_(True))).all())
+    chapters = list(
+        db.scalars(
+            select(Chapter)
+            .where(
+                Chapter.subject_id.in_(subject_ids),
+                Chapter.is_published.is_(True),
+                Chapter.is_active.is_(True),
+            )
+            .order_by(Chapter.chapter_number.asc())
+        ).all()
+    )
+    return StudentAcademicBundleOut(subjects=subjects, chapters=chapters)
+
+
+def _require_student_profile(db: Session, user: User) -> StudentProfile:
+    student = db.scalar(select(StudentProfile).where(StudentProfile.user_id == user.id))
+    if student is None:
+        raise HTTPException(status_code=403, detail="Student profile not linked to this account.")
+    return student
+
+
+def _verify_student_enrolled_in_subject(db: Session, student_id: uuid.UUID, subject_id: uuid.UUID) -> None:
+    enrolled = db.scalar(
+        select(StudentSubjectMapping).where(
+            StudentSubjectMapping.student_id == student_id,
+            StudentSubjectMapping.subject_id == subject_id,
+            StudentSubjectMapping.is_active.is_(True),
+        )
+    )
+    if enrolled is None:
+        raise HTTPException(status_code=403, detail="You are not enrolled in this subject.")
+
+
+def _serialize_student_materials(
+    materials: List[LearningMaterial], settings: Settings
+) -> List[StudentMaterialOut]:
+    return [
+        StudentMaterialOut(
+            id=m.id,
+            chapter_id=m.chapter_id,
+            concept_id=m.concept_id,
+            title=m.title,
+            material_type=m.material_type,  # type: ignore[arg-type]
+            storage_path=m.storage_path,
+            signed_url=create_signed_material_url(m.storage_path, settings),
+            content_body=m.content_body,
+            created_at=m.created_at,
+        )
+        for m in materials
+    ]
+
+
+def get_student_chapter_detail(
+    db: Session, user: User, chapter_id: uuid.UUID, settings: Settings
+) -> StudentChapterDetailOut:
+    student = _require_student_profile(db, user)
+    chapter = _get_or_404(db, Chapter, chapter_id, "Chapter")
+    if not chapter.is_published or not chapter.is_active:
+        raise HTTPException(status_code=404, detail="Chapter is not published.")
+
+    _verify_student_enrolled_in_subject(db, student.id, chapter.subject_id)
+    subject = _get_or_404(db, Subject, chapter.subject_id, "Subject")
+
+    concepts = list(
+        db.scalars(
+            select(Concept)
+            .where(Concept.chapter_id == chapter.id, Concept.is_active.is_(True))
+            .order_by(Concept.order_index.asc())
+        ).all()
+    )
+    materials = list(
+        db.scalars(
+            select(LearningMaterial)
+            .where(LearningMaterial.chapter_id == chapter.id, LearningMaterial.is_published.is_(True))
+            .order_by(LearningMaterial.created_at.desc())
+        ).all()
+    )
+
+    return StudentChapterDetailOut(
+        chapter=chapter,
+        subject_name=subject.name,
+        concepts=concepts,
+        materials=_serialize_student_materials(materials, settings),
+    )
+
+
+def get_student_concept_detail(
+    db: Session, user: User, concept_id: uuid.UUID, settings: Settings
+) -> StudentConceptDetailOut:
+    student = _require_student_profile(db, user)
+    concept = _get_or_404(db, Concept, concept_id, "Concept")
+    if not concept.is_active:
+        raise HTTPException(status_code=404, detail="Concept not found.")
+
+    chapter = _get_or_404(db, Chapter, concept.chapter_id, "Chapter")
+    if not chapter.is_published or not chapter.is_active:
+        raise HTTPException(status_code=404, detail="Chapter is not published.")
+
+    _verify_student_enrolled_in_subject(db, student.id, chapter.subject_id)
+    subject = _get_or_404(db, Subject, chapter.subject_id, "Subject")
+
+    ordered_ids = list(
+        db.scalars(
+            select(Concept.id)
+            .where(Concept.chapter_id == chapter.id, Concept.is_active.is_(True))
+            .order_by(Concept.order_index.asc())
+        ).all()
+    )
+    idx = ordered_ids.index(concept.id)
+    prev_id = ordered_ids[idx - 1] if idx > 0 else None
+    next_id = ordered_ids[idx + 1] if idx + 1 < len(ordered_ids) else None
+
+    materials = list(
+        db.scalars(
+            select(LearningMaterial)
+            .where(
+                LearningMaterial.chapter_id == chapter.id,
+                LearningMaterial.concept_id == concept.id,
+                LearningMaterial.is_published.is_(True),
+            )
+            .order_by(LearningMaterial.created_at.desc())
+        ).all()
+    )
+
+    return StudentConceptDetailOut(
+        concept=concept,
+        chapter_id=chapter.id,
+        chapter_number=chapter.chapter_number,
+        chapter_title=chapter.title,
+        subject_name=subject.name,
+        previous_concept_id=prev_id,
+        next_concept_id=next_id,
+        materials=_serialize_student_materials(materials, settings),
+    )
+
+
+def get_student_material_access(
+    db: Session, user: User, material_id: uuid.UUID, settings: Settings
+) -> StudentMaterialOut:
+    student = _require_student_profile(db, user)
+    material = _get_or_404(db, LearningMaterial, material_id, "LearningMaterial")
+    if not material.is_published:
+        raise HTTPException(status_code=404, detail="Learning material is not published.")
+    chapter = _get_or_404(db, Chapter, material.chapter_id, "Chapter")
+    if not chapter.is_published or not chapter.is_active:
+        raise HTTPException(status_code=404, detail="Chapter is not published.")
+    _verify_student_enrolled_in_subject(db, student.id, chapter.subject_id)
+    return _serialize_student_materials([material], settings)[0]
+
+
+def verify_teacher_can_access_chapter(db: Session, user: User, chapter_id: uuid.UUID) -> Chapter:
+    tp = _require_teacher_profile(db, user)
+    chapter = _get_or_404(db, Chapter, chapter_id, "Chapter")
+    if chapter.subject_id not in _teacher_assigned_subject_ids(db, tp.id):
+        raise HTTPException(status_code=403, detail="Cannot upload learning materials for an unassigned subject.")
+    return chapter

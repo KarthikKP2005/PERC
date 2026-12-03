@@ -1,0 +1,650 @@
+import { FormEvent, useCallback, useEffect, useState } from 'react';
+import {
+  createChapter,
+  createClass,
+  createConcept,
+  createMaterial,
+  createSubject,
+  initializeCbseClass10,
+  listChapters,
+  listClasses,
+  listConcepts,
+  listMaterials,
+  listSubjects,
+  updateChapter,
+  updateConcept,
+  updateMaterial,
+  type Chapter,
+  type Concept,
+  type LearningMaterial,
+  type SchoolClass,
+  type Subject,
+} from '../api/client';
+import { EmptyState, ErrorState, LoadingState } from '../components/StateViews';
+
+export function AcademicManagementPage() {
+  const [classes, setClasses] = useState<SchoolClass[]>([]);
+  const [selectedClassId, setSelectedClassId] = useState<string>('');
+  const [subjects, setSubjects] = useState<Subject[]>([]);
+  const [selectedSubjectId, setSelectedSubjectId] = useState<string>('');
+  const [chapters, setChapters] = useState<Chapter[]>([]);
+  const [selectedChapterId, setSelectedChapterId] = useState<string>('');
+  const [concepts, setConcepts] = useState<Concept[]>([]);
+  const [materials, setMaterials] = useState<LearningMaterial[]>([]);
+
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  // Forms
+  const [className, setClassName] = useState('Class 10');
+  const [academicYear, setAcademicYear] = useState('2026-2027');
+  const [subjectName, setSubjectName] = useState('');
+  const [subjectCode, setSubjectCode] = useState('');
+  const [chapterNum, setChapterNum] = useState('1');
+  const [chapterTitle, setChapterTitle] = useState('');
+  const [chapterGlimpse, setChapterGlimpse] = useState('');
+  const [conceptOrder, setConceptOrder] = useState('1');
+  const [conceptTitle, setConceptTitle] = useState('');
+  const [conceptSimple, setConceptSimple] = useState('');
+  const [conceptDetailed, setConceptDetailed] = useState('');
+  const [conceptNotes, setConceptNotes] = useState('');
+  const [conceptStatus, setConceptStatus] = useState<'active' | 'enrichment' | 'archived'>('active');
+  const [editingConceptId, setEditingConceptId] = useState<string | null>(null);
+  const [editDetailed, setEditDetailed] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+  const [materialTitle, setMaterialTitle] = useState('');
+  const [materialType, setMaterialType] = useState<'note' | 'pdf' | 'video_link' | 'worksheet'>('note');
+  const [materialBody, setMaterialBody] = useState('');
+
+  const loadHierarchy = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const clsList = await listClasses();
+      setClasses(clsList);
+      const activeClassId = selectedClassId || clsList[0]?.id || '';
+      setSelectedClassId(activeClassId);
+
+      if (activeClassId) {
+        const subjList = await listSubjects(activeClassId);
+        setSubjects(subjList);
+        const activeSubjId = subjList.some((s) => s.id === selectedSubjectId)
+          ? selectedSubjectId
+          : subjList[0]?.id || '';
+        setSelectedSubjectId(activeSubjId);
+
+        if (activeSubjId) {
+          const chList = await listChapters(activeSubjId);
+          setChapters(chList);
+          const activeChId = chList.some((c) => c.id === selectedChapterId)
+            ? selectedChapterId
+            : chList[0]?.id || '';
+          setSelectedChapterId(activeChId);
+
+          if (activeChId) {
+            const [cList, mList] = await Promise.all([
+              listConcepts(activeChId),
+              listMaterials(activeChId),
+            ]);
+            setConcepts(cList);
+            setMaterials(mList);
+          } else {
+            setConcepts([]);
+            setMaterials([]);
+          }
+        } else {
+          setChapters([]);
+          setConcepts([]);
+          setMaterials([]);
+        }
+      } else {
+        setSubjects([]);
+        setChapters([]);
+        setConcepts([]);
+        setMaterials([]);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load academic structure.');
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedClassId, selectedSubjectId, selectedChapterId]);
+
+  useEffect(() => {
+    void loadHierarchy();
+  }, [loadHierarchy]);
+
+  const handleCreateClass = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!className.trim() || !academicYear.trim()) {
+      setError('Class name and academic year are required.');
+      return;
+    }
+    try {
+      setError(null);
+      const created = await createClass({
+        name: className.trim(),
+        board: 'CBSE',
+        academic_year: academicYear.trim(),
+      });
+      setSelectedClassId(created.id);
+      setNotice(`Created ${created.name} (${created.academic_year}).`);
+      await loadHierarchy();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to create class.');
+    }
+  };
+
+  const handleInitCbse = async () => {
+    if (!selectedClassId) return;
+    try {
+      setError(null);
+      const res = await initializeCbseClass10(selectedClassId);
+      setNotice(
+        `CBSE Class 10 initialized: ${res.subjects_created} subjects, ${res.chapters_created} chapters, ${res.concepts_created} concepts added.`,
+      );
+      await loadHierarchy();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to initialize CBSE syllabus.');
+    }
+  };
+
+  const handleCreateSubject = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!selectedClassId || !subjectName.trim() || !subjectCode.trim()) {
+      setError('Select a class and provide subject name and code.');
+      return;
+    }
+    try {
+      setError(null);
+      const created = await createSubject({
+        class_id: selectedClassId,
+        name: subjectName.trim(),
+        code: subjectCode.trim().toUpperCase(),
+      });
+      setSubjectName('');
+      setSubjectCode('');
+      setSelectedSubjectId(created.id);
+      await loadHierarchy();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to create subject.');
+    }
+  };
+
+  const handleCreateChapter = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!selectedSubjectId || !chapterTitle.trim()) {
+      setError('Select a subject and enter a chapter title.');
+      return;
+    }
+    try {
+      setError(null);
+      const created = await createChapter({
+        subject_id: selectedSubjectId,
+        chapter_number: Number(chapterNum) || 1,
+        title: chapterTitle.trim(),
+        glimpse: chapterGlimpse.trim(),
+        is_published: true,
+      });
+      setChapterTitle('');
+      setChapterGlimpse('');
+      setSelectedChapterId(created.id);
+      await loadHierarchy();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to create chapter.');
+    }
+  };
+
+  const handleCreateConcept = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!selectedChapterId || !conceptTitle.trim()) {
+      setError('Select a chapter and enter a concept title.');
+      return;
+    }
+    try {
+      setError(null);
+      await createConcept({
+        chapter_id: selectedChapterId,
+        order_index: Number(conceptOrder) || 1,
+        title: conceptTitle.trim(),
+        simple_explanation: conceptSimple.trim(),
+        detailed_explanation: conceptDetailed.trim() || conceptSimple.trim(),
+        quick_revision_notes: conceptNotes.trim(),
+        syllabus_status: conceptStatus,
+      });
+      setConceptTitle('');
+      setConceptSimple('');
+      setConceptDetailed('');
+      setConceptNotes('');
+      await loadHierarchy();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to create concept.');
+    }
+  };
+
+  const handleCreateMaterial = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!selectedChapterId || !materialTitle.trim()) {
+      setError('Select a chapter and provide a material title.');
+      return;
+    }
+    try {
+      setError(null);
+      await createMaterial({
+        chapter_id: selectedChapterId,
+        title: materialTitle.trim(),
+        material_type: materialType,
+        content_body: materialBody.trim() || undefined,
+      });
+      setMaterialTitle('');
+      setMaterialBody('');
+      await loadHierarchy();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to add learning material.');
+    }
+  };
+
+  if (loading && classes.length === 0) {
+    return <LoadingState message="Loading academic structure..." />;
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-bold text-slate-900">Academic Management</h2>
+          <p className="text-sm text-slate-500">
+            Manage classes, subjects, chapters, concepts, and learning materials.
+          </p>
+        </div>
+        {selectedClassId && (
+          <button
+            type="button"
+            onClick={() => void handleInitCbse()}
+            className="rounded-lg bg-brand-600 px-4 py-2 text-xs font-semibold text-white hover:bg-brand-700"
+          >
+            Initialize CBSE Class 10 (Maths & Science)
+          </button>
+        )}
+      </div>
+
+      {notice && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-medium text-emerald-800">
+          {notice}
+        </div>
+      )}
+      {error && <ErrorState message={error} onRetry={() => void loadHierarchy()} />}
+
+      {/* Class & Academic Year */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+        <h3 className="mb-3 text-sm font-semibold text-slate-900">1. Classes & Academic Years</h3>
+        <div className="grid gap-4 lg:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-600">Active Class</label>
+            <select
+              value={selectedClassId}
+              onChange={(e) => setSelectedClassId(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            >
+              {classes.length === 0 && <option value="">No classes yet</option>}
+              {classes.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.board} {c.name} ({c.academic_year})
+                </option>
+              ))}
+            </select>
+          </div>
+          <form onSubmit={(e) => void handleCreateClass(e)} className="flex flex-wrap gap-2 items-end">
+            <input
+              value={className}
+              onChange={(e) => setClassName(e.target.value)}
+              placeholder="Class 10"
+              className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              required
+            />
+            <input
+              value={academicYear}
+              onChange={(e) => setAcademicYear(e.target.value)}
+              placeholder="2026-2027"
+              className="w-32 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              required
+            />
+            <button
+              type="submit"
+              className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+            >
+              Add Class
+            </button>
+          </form>
+        </div>
+      </section>
+
+      {/* Subjects & Chapters */}
+      <div className="grid gap-6 lg:grid-cols-2">
+        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+          <h3 className="text-sm font-semibold text-slate-900">2. Subjects</h3>
+          <form onSubmit={(e) => void handleCreateSubject(e)} className="flex gap-2">
+            <input
+              value={subjectName}
+              onChange={(e) => setSubjectName(e.target.value)}
+              placeholder="Subject name"
+              className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <input
+              value={subjectCode}
+              onChange={(e) => setSubjectCode(e.target.value)}
+              placeholder="MATH-10"
+              className="w-28 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <button type="submit" className="rounded-lg bg-brand-600 px-3 py-2 text-xs font-semibold text-white">
+              Add
+            </button>
+          </form>
+          {subjects.length === 0 ? (
+            <EmptyState title="No subjects" description="Add a subject or initialize CBSE Class 10." />
+          ) : (
+            <ul className="space-y-2">
+              {subjects.map((s) => (
+                <li key={s.id}>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSubjectId(s.id)}
+                    className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-sm ${
+                      selectedSubjectId === s.id
+                        ? 'border-brand-600 bg-brand-50 font-semibold text-brand-700'
+                        : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span>{s.name}</span>
+                    <span className="text-xs text-slate-500">{s.code}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+          <h3 className="text-sm font-semibold text-slate-900">3. Chapters</h3>
+          <form onSubmit={(e) => void handleCreateChapter(e)} className="space-y-2">
+            <div className="flex gap-2">
+              <input
+                type="number"
+                min={1}
+                value={chapterNum}
+                onChange={(e) => setChapterNum(e.target.value)}
+                className="w-16 rounded-lg border border-slate-300 px-2 py-2 text-sm"
+              />
+              <input
+                value={chapterTitle}
+                onChange={(e) => setChapterTitle(e.target.value)}
+                placeholder="Chapter title"
+                className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+              <button type="submit" className="rounded-lg bg-brand-600 px-3 py-2 text-xs font-semibold text-white">
+                Add
+              </button>
+            </div>
+            <input
+              value={chapterGlimpse}
+              onChange={(e) => setChapterGlimpse(e.target.value)}
+              placeholder="Chapter glimpse / overview"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </form>
+          {chapters.length === 0 ? (
+            <EmptyState title="No chapters" description="Select a subject and add chapters." />
+          ) : (
+            <ul className="space-y-2">
+              {chapters.map((ch) => (
+                <li
+                  key={ch.id}
+                  className={`flex items-center justify-between rounded-lg border px-3 py-2 text-sm ${
+                    selectedChapterId === ch.id ? 'border-brand-600 bg-brand-50' : 'border-slate-200'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setSelectedChapterId(ch.id)}
+                    className="flex-1 text-left font-medium text-slate-800"
+                  >
+                    Ch {ch.chapter_number}: {ch.title}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void updateChapter(ch.id, { is_published: !ch.is_published }).then(loadHierarchy)
+                    }
+                    className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                      ch.is_published
+                        ? 'bg-emerald-100 text-emerald-700'
+                        : 'bg-slate-200 text-slate-600'
+                    }`}
+                  >
+                    {ch.is_published ? 'Published' : 'Draft'}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
+
+      {/* Concepts & Materials */}
+      <div className="grid gap-6 lg:grid-cols-2">
+        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+          <h3 className="text-sm font-semibold text-slate-900">4. Concepts</h3>
+          <form onSubmit={(e) => void handleCreateConcept(e)} className="space-y-2">
+            <div className="flex gap-2">
+              <input
+                type="number"
+                min={1}
+                value={conceptOrder}
+                onChange={(e) => setConceptOrder(e.target.value)}
+                className="w-16 rounded-lg border border-slate-300 px-2 py-2 text-sm"
+              />
+              <input
+                value={conceptTitle}
+                onChange={(e) => setConceptTitle(e.target.value)}
+                placeholder="Concept title"
+                className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+              <select
+                value={conceptStatus}
+                onChange={(e) =>
+                  setConceptStatus(e.target.value as 'active' | 'enrichment' | 'archived')
+                }
+                className="rounded-lg border border-slate-300 px-2 py-2 text-xs"
+              >
+                <option value="active">Core Active</option>
+                <option value="enrichment">Optional Enrichment</option>
+                <option value="archived">Archived</option>
+              </select>
+            </div>
+            <div className="flex gap-2">
+              <input
+                value={conceptSimple}
+                onChange={(e) => setConceptSimple(e.target.value)}
+                placeholder="Simple explanation"
+                className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+              <button type="submit" className="rounded-lg bg-brand-600 px-3 py-2 text-xs font-semibold text-white">
+                Add Concept
+              </button>
+            </div>
+            <textarea
+              value={conceptDetailed}
+              onChange={(e) => setConceptDetailed(e.target.value)}
+              placeholder="Detailed explanation"
+              rows={2}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <textarea
+              value={conceptNotes}
+              onChange={(e) => setConceptNotes(e.target.value)}
+              placeholder="Quick revision notes"
+              rows={2}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </form>
+
+          {concepts.length === 0 ? (
+            <EmptyState title="No concepts yet" description="Select a chapter to manage its concepts." />
+          ) : (
+            <ul className="space-y-2">
+              {concepts.map((c) => (
+                <li key={c.id} className="rounded-lg border border-slate-200 p-3 text-sm">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-800">
+                      {c.order_index}. {c.title}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (editingConceptId === c.id) {
+                            setEditingConceptId(null);
+                          } else {
+                            setEditingConceptId(c.id);
+                            setEditDetailed(c.detailed_explanation);
+                            setEditNotes(c.quick_revision_notes);
+                          }
+                        }}
+                        className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50"
+                      >
+                        {editingConceptId === c.id ? 'Close' : 'Edit Content'}
+                      </button>
+                      <select
+                        value={c.syllabus_status}
+                        onChange={(e) =>
+                          void updateConcept(c.id, {
+                            syllabus_status: e.target.value as 'active' | 'enrichment' | 'archived',
+                          }).then(loadHierarchy)
+                        }
+                        className="rounded-md border border-slate-300 px-2 py-1 text-xs"
+                      >
+                        <option value="active">Core Active</option>
+                        <option value="enrichment">Enrichment</option>
+                        <option value="archived">Archived</option>
+                      </select>
+                    </div>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-500">{c.simple_explanation}</p>
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    {c.examples?.length ?? 0} examples • {c.formulas_definitions?.length ?? 0} formulas/rules
+                  </p>
+                  {editingConceptId === c.id && (
+                    <div className="mt-3 space-y-2 border-t border-slate-100 pt-3">
+                      <textarea
+                        value={editDetailed}
+                        onChange={(e) => setEditDetailed(e.target.value)}
+                        rows={3}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                        placeholder="Detailed explanation"
+                      />
+                      <textarea
+                        value={editNotes}
+                        onChange={(e) => setEditNotes(e.target.value)}
+                        rows={2}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                        placeholder="Quick revision notes"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void updateConcept(c.id, {
+                            detailed_explanation: editDetailed,
+                            quick_revision_notes: editNotes,
+                          }).then(() => {
+                            setEditingConceptId(null);
+                            return loadHierarchy();
+                          })
+                        }
+                        className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white"
+                      >
+                        Save Concept Content
+                      </button>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+          <h3 className="text-sm font-semibold text-slate-900">5. Learning Materials</h3>
+          <form onSubmit={(e) => void handleCreateMaterial(e)} className="space-y-2">
+            <div className="flex gap-2">
+              <input
+                value={materialTitle}
+                onChange={(e) => setMaterialTitle(e.target.value)}
+                placeholder="Material title"
+                className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+              <select
+                value={materialType}
+                onChange={(e) =>
+                  setMaterialType(e.target.value as 'note' | 'pdf' | 'video_link' | 'worksheet')
+                }
+                className="rounded-lg border border-slate-300 px-2 py-2 text-xs"
+              >
+                <option value="note">Note</option>
+                <option value="worksheet">Worksheet</option>
+                <option value="pdf">PDF</option>
+                <option value="video_link">Video Link</option>
+              </select>
+            </div>
+            <div className="flex gap-2">
+              <input
+                value={materialBody}
+                onChange={(e) => setMaterialBody(e.target.value)}
+                placeholder="Material notes or link"
+                className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+              <button type="submit" className="rounded-lg bg-brand-600 px-3 py-2 text-xs font-semibold text-white">
+                Add Material
+              </button>
+            </div>
+          </form>
+
+          {materials.length === 0 ? (
+            <EmptyState title="No learning materials" description="Attach notes, worksheets, or references." />
+          ) : (
+            <ul className="space-y-2">
+              {materials.map((m) => (
+                <li key={m.id} className="rounded-lg border border-slate-200 p-3 text-sm">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-slate-800">{m.title}</span>
+                    <div className="flex items-center gap-2">
+                      <span className="rounded bg-slate-100 px-2 py-0.5 text-xs uppercase text-slate-600">
+                        {m.material_type}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void updateMaterial(m.id, { is_published: !m.is_published }).then(
+                            loadHierarchy,
+                          )
+                        }
+                        className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
+                          m.is_published
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : 'bg-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {m.is_published ? 'Published' : 'Hidden'}
+                      </button>
+                    </div>
+                  </div>
+                  {m.content_body && <p className="mt-1 text-xs text-slate-500">{m.content_body}</p>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

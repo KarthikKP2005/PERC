@@ -1,0 +1,19 @@
+{
+  "expo": {
+    "name": "PERC",
+    "slug": "perc-learning-platform",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "android": {
+      "package": "com.perc.learning",
+      "adaptiveIcon": {
+        "backgroundColor": "#2952e3"
+      }
+    },
+    "plugins": [
+      "expo-asset"
+    ]
+  }
+}

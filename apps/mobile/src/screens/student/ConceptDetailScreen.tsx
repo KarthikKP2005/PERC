@@ -1,0 +1,257 @@
+import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useCallback, useEffect, useState } from 'react';
+import { Linking, Pressable, Text, View } from 'react-native';
+import {
+  fetchStudentConceptDetail,
+  type ConceptFormula,
+  type StudentConceptDetail,
+} from '../../api/client';
+import { ErrorState, LoadingState, ScreenContainer } from '../../components/StateViews';
+import type { LearnStackParamList } from '../../navigation/LearnStackNavigator';
+
+type Props = NativeStackScreenProps<LearnStackParamList, 'ConceptDetail'>;
+type StudyTab = 'learn' | 'examples' | 'formulas' | 'revision';
+
+export function ConceptDetailScreen({ route, navigation }: Props) {
+  const { conceptId } = route.params;
+  const [detail, setDetail] = useState<StudentConceptDetail | null>(null);
+  const [activeTab, setActiveTab] = useState<StudyTab>('learn');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetchStudentConceptDetail(conceptId);
+      setDetail(res);
+      setActiveTab('learn');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load concept.');
+    } finally {
+      setLoading(false);
+    }
+  }, [conceptId]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  if (loading) return <LoadingState message="Loading concept study material..." />;
+  if (error) {
+    return (
+      <ScreenContainer>
+        <ErrorState message={error} onRetry={() => void load()} />
+      </ScreenContainer>
+    );
+  }
+  if (!detail) return null;
+
+  const { concept, subject_name, chapter_number, chapter_title, previous_concept_id, next_concept_id, materials } =
+    detail;
+
+  const tabs: { key: StudyTab; label: string }[] = [
+    { key: 'learn', label: 'Learn' },
+    { key: 'examples', label: `Examples (${concept.examples.length})` },
+    { key: 'formulas', label: 'Formulas' },
+    { key: 'revision', label: 'Revision' },
+  ];
+
+  return (
+    <ScreenContainer>
+      <View className="mb-3">
+        <Text className="text-xs font-semibold uppercase text-brand-600">
+          {subject_name} • Ch {chapter_number}: {chapter_title}
+        </Text>
+        <Text className="mt-1 text-xl font-bold text-slate-900">
+          {concept.order_index}. {concept.title}
+        </Text>
+        {concept.syllabus_status === 'enrichment' ? (
+          <View className="mt-2 self-start rounded-full bg-amber-100 px-3 py-1">
+            <Text className="text-xs font-semibold text-amber-800">
+              Optional Enrichment (Outside Core CBSE Board Exam)
+            </Text>
+          </View>
+        ) : null}
+      </View>
+
+      {/* Study Mode Switcher */}
+      <View className="mb-4 flex-row rounded-xl bg-slate-200/70 p-1">
+        {tabs.map((tab) => (
+          <Pressable
+            key={tab.key}
+            onPress={() => setActiveTab(tab.key)}
+            className={`flex-1 items-center rounded-lg py-2 ${
+              activeTab === tab.key ? 'bg-white' : ''
+            }`}
+          >
+            <Text
+              className={`text-xs font-semibold ${
+                activeTab === tab.key ? 'text-brand-700' : 'text-slate-600'
+              }`}
+            >
+              {tab.label}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+
+      {activeTab === 'learn' ? (
+        <View className="space-y-3">
+          <View className="mb-3 rounded-2xl border border-brand-100 bg-brand-50 p-4">
+            <Text className="text-xs font-bold uppercase text-brand-700">Simple Explanation</Text>
+            <Text className="mt-1.5 text-sm leading-6 text-slate-800">
+              {concept.simple_explanation}
+            </Text>
+          </View>
+
+          <View className="mb-3 rounded-2xl border border-slate-200 bg-white p-4">
+            <Text className="text-xs font-bold uppercase text-slate-500">
+              Detailed Explanation
+            </Text>
+            <Text className="mt-1.5 text-sm leading-6 text-slate-700">
+              {concept.detailed_explanation}
+            </Text>
+          </View>
+        </View>
+      ) : null}
+
+      {activeTab === 'examples' ? (
+        <View>
+          {concept.examples.length === 0 ? (
+            <View className="rounded-2xl border border-dashed border-slate-300 bg-white p-5">
+              <Text className="text-center text-xs text-slate-500">
+                No worked examples added for this concept yet.
+              </Text>
+            </View>
+          ) : (
+            concept.examples.map((ex, idx) => (
+              <View key={idx} className="mb-3 rounded-2xl border border-slate-200 bg-white p-4">
+                <Text className="text-xs font-bold uppercase text-brand-600">
+                  Example {idx + 1} {ex.title ? `• ${ex.title}` : ''}
+                </Text>
+                <Text className="mt-1.5 text-sm font-semibold text-slate-900">{ex.problem}</Text>
+                {ex.steps && ex.steps.length > 0 ? (
+                  <View className="mt-3 space-y-1.5">
+                    {ex.steps.map((step, sIdx) => (
+                      <View key={sIdx} className="mb-1 flex-row">
+                        <Text className="mr-2 text-xs font-bold text-slate-400">
+                          {sIdx + 1}.
+                        </Text>
+                        <Text className="flex-1 text-xs leading-5 text-slate-700">{step}</Text>
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+                <View className="mt-3 rounded-xl bg-emerald-50 p-3">
+                  <Text className="text-xs font-semibold text-emerald-800">
+                    Answer: {ex.solution}
+                  </Text>
+                </View>
+              </View>
+            ))
+          )}
+        </View>
+      ) : null}
+
+      {activeTab === 'formulas' ? (
+        <View>
+          {concept.formulas_definitions.length === 0 ? (
+            <View className="rounded-2xl border border-dashed border-slate-300 bg-white p-5">
+              <Text className="text-center text-xs text-slate-500">
+                No formulas or definitions recorded yet.
+              </Text>
+            </View>
+          ) : (
+            concept.formulas_definitions.map((item, idx) => {
+              const obj: ConceptFormula =
+                typeof item === 'string'
+                  ? { label: `Key Point ${idx + 1}`, expression: item }
+                  : item;
+              return (
+                <View key={idx} className="mb-3 rounded-2xl border border-slate-200 bg-white p-4">
+                  <Text className="text-xs font-bold uppercase text-brand-700">
+                    {obj.kind ? `${obj.kind} • ` : ''}
+                    {obj.label}
+                  </Text>
+                  <Text className="mt-1.5 rounded-lg bg-slate-50 p-2.5 font-mono text-xs font-semibold text-slate-900">
+                    {obj.expression}
+                  </Text>
+                  {obj.notes ? (
+                    <Text className="mt-1.5 text-xs leading-5 text-slate-600">{obj.notes}</Text>
+                  ) : null}
+                </View>
+              );
+            })
+          )}
+        </View>
+      ) : null}
+
+      {activeTab === 'revision' ? (
+        <View className="mb-3 rounded-2xl border border-amber-200 bg-amber-50 p-4">
+          <Text className="text-xs font-bold uppercase text-amber-800">Quick Revision Notes</Text>
+          <Text className="mt-2 text-sm leading-6 text-slate-800">
+            {concept.quick_revision_notes || 'No quick revision notes added yet.'}
+          </Text>
+        </View>
+      ) : null}
+
+      {materials.length > 0 ? (
+        <View className="mt-2 mb-4">
+          <Text className="mb-2 text-xs font-bold uppercase text-slate-500">
+            Concept Materials
+          </Text>
+          {materials.map((m) => (
+            <Pressable
+              key={m.id}
+              onPress={() => {
+                if (m.signed_url) void Linking.openURL(m.signed_url);
+              }}
+              className="mb-2 rounded-xl border border-slate-200 bg-white p-3"
+            >
+              <Text className="text-xs font-semibold text-slate-900">{m.title}</Text>
+              {m.content_body ? (
+                <Text className="mt-1 text-xs text-slate-600">{m.content_body}</Text>
+              ) : null}
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+
+      {/* Concept Navigation Footer */}
+      <View className="mt-4 flex-row justify-between gap-3">
+        <Pressable
+          disabled={!previous_concept_id}
+          onPress={() => {
+            if (previous_concept_id) {
+              navigation.replace('ConceptDetail', { conceptId: previous_concept_id });
+            }
+          }}
+          className={`flex-1 items-center rounded-xl border py-3 ${
+            previous_concept_id
+              ? 'border-slate-300 bg-white active:opacity-80'
+              : 'border-slate-200 bg-slate-100 opacity-50'
+          }`}
+        >
+          <Text className="text-xs font-semibold text-slate-800">← Previous</Text>
+        </Pressable>
+
+        {next_concept_id ? (
+          <Pressable
+            onPress={() => navigation.replace('ConceptDetail', { conceptId: next_concept_id })}
+            className="flex-1 items-center rounded-xl bg-brand-600 py-3 active:opacity-80"
+          >
+            <Text className="text-xs font-semibold text-white">Next Concept →</Text>
+          </Pressable>
+        ) : (
+          <Pressable
+            onPress={() => navigation.goBack()}
+            className="flex-1 items-center rounded-xl bg-emerald-600 py-3 active:opacity-80"
+          >
+            <Text className="text-xs font-semibold text-white">Finish Chapter ✓</Text>
+          </Pressable>
+        )}
+      </View>
+    </ScreenContainer>
+  );
+}

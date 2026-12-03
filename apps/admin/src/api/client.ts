@@ -1,0 +1,319 @@
+import { supabase } from '../lib/supabase';
+
+const API_BASE_URL =
+  (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? 'http://localhost:8000/api/v1';
+
+export interface UserSession {
+  id: string;
+  email: string;
+  full_name: string;
+  phone: string | null;
+  role: 'admin' | 'teacher' | 'student' | 'parent';
+  is_active: boolean;
+  profile_id: string | null;
+}
+
+export interface UpcomingExam {
+  id: string;
+  title: string;
+  event_date: string;
+  subject_name: string | null;
+}
+
+export interface AdminOverview {
+  total_students: number;
+  total_teachers: number;
+  active_batches: number;
+  attendance_pct: number | null;
+  overall_performance_pct: number | null;
+  interventions_pending: number;
+  upcoming_examinations: UpcomingExam[];
+}
+
+export interface SchoolClass {
+  id: string;
+  name: string;
+  board: string;
+  academic_year: string;
+  is_active: boolean;
+}
+
+export interface Subject {
+  id: string;
+  class_id: string;
+  name: string;
+  code: string;
+  description: string | null;
+  is_active: boolean;
+}
+
+export interface Chapter {
+  id: string;
+  subject_id: string;
+  chapter_number: number;
+  title: string;
+  glimpse: string;
+  learning_objectives: string[];
+  is_published: boolean;
+  is_active: boolean;
+}
+
+export interface ConceptExample {
+  title?: string;
+  problem: string;
+  steps?: string[];
+  solution: string;
+  concept_tag?: string;
+}
+
+export interface ConceptFormula {
+  kind?: string;
+  label: string;
+  expression: string;
+  notes?: string;
+}
+
+export interface Concept {
+  id: string;
+  chapter_id: string;
+  order_index: number;
+  title: string;
+  simple_explanation: string;
+  detailed_explanation: string;
+  examples: ConceptExample[];
+  formulas_definitions: (ConceptFormula | string)[];
+  quick_revision_notes: string;
+  syllabus_status: 'active' | 'enrichment' | 'archived';
+  is_active: boolean;
+}
+
+export interface LearningMaterial {
+  id: string;
+  chapter_id: string;
+  concept_id: string | null;
+  uploaded_by: string;
+  title: string;
+  material_type: 'pdf' | 'note' | 'video_link' | 'worksheet';
+  storage_path: string | null;
+  content_body: string | null;
+  is_published: boolean;
+  created_at: string;
+}
+
+export interface StudentRecord {
+  student_id: string;
+  user_id: string;
+  email: string;
+  full_name: string;
+  phone: string | null;
+  class_id: string | null;
+  class_name: string | null;
+  academic_year: string;
+  batch_name: string | null;
+  roll_number: string | null;
+  joining_date: string;
+  is_active: boolean;
+  subject_ids: string[];
+  parent_names: string[];
+}
+
+export interface TeacherRecord {
+  teacher_id: string;
+  user_id: string;
+  email: string;
+  full_name: string;
+  phone: string | null;
+  employee_code: string | null;
+  subject_expertise: string[];
+  qualification: string | null;
+  is_active: boolean;
+  assigned_student_count: number;
+}
+
+export interface TeacherAllocation {
+  id: string;
+  teacher_id: string;
+  teacher_name: string;
+  student_id: string;
+  student_name: string;
+  subject_id: string;
+  subject_name: string;
+  academic_year: string;
+  is_active: boolean;
+}
+
+export interface StudentSubjectMapping {
+  id: string;
+  student_id: string;
+  student_name: string;
+  subject_id: string;
+  subject_name: string;
+  academic_year: string;
+  is_active: boolean;
+}
+
+async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  if (!supabase) {
+    throw new Error('Supabase environment variables are not configured.');
+  }
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+
+  if (!session?.access_token) {
+    throw new Error('Authentication session not found. Please sign in.');
+  }
+
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${session.access_token}`,
+      ...(init?.headers ?? {}),
+    },
+  });
+
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(body?.detail ?? `Request failed with status ${response.status}`);
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  return (await response.json()) as T;
+}
+
+export const fetchCurrentSession = () => apiRequest<UserSession>('/auth/me');
+export const fetchAdminOverview = () => apiRequest<AdminOverview>('/admin/overview');
+
+export const listClasses = () => apiRequest<SchoolClass[]>('/admin/classes');
+export const createClass = (payload: { name: string; board: string; academic_year: string }) =>
+  apiRequest<SchoolClass>('/admin/classes', { method: 'POST', body: JSON.stringify(payload) });
+
+export const initializeCbseClass10 = (classId: string) =>
+  apiRequest<{ subjects_created: number; chapters_created: number; concepts_created: number }>(
+    `/admin/syllabus/initialize-cbse-10/${classId}`,
+    { method: 'POST' },
+  );
+
+export const listSubjects = (classId?: string) =>
+  apiRequest<Subject[]>(classId ? `/admin/subjects?class_id=${classId}` : '/admin/subjects');
+export const createSubject = (payload: {
+  class_id: string;
+  name: string;
+  code: string;
+  description?: string;
+}) => apiRequest<Subject>('/admin/subjects', { method: 'POST', body: JSON.stringify(payload) });
+
+export const listChapters = (subjectId?: string) =>
+  apiRequest<Chapter[]>(subjectId ? `/admin/chapters?subject_id=${subjectId}` : '/admin/chapters');
+export const createChapter = (payload: {
+  subject_id: string;
+  chapter_number: number;
+  title: string;
+  glimpse: string;
+  is_published: boolean;
+}) => apiRequest<Chapter>('/admin/chapters', { method: 'POST', body: JSON.stringify(payload) });
+export const updateChapter = (chapterId: string, payload: { is_published?: boolean; title?: string; glimpse?: string }) =>
+  apiRequest<Chapter>(`/admin/chapters/${chapterId}`, { method: 'PATCH', body: JSON.stringify(payload) });
+
+export const listConcepts = (chapterId?: string) =>
+  apiRequest<Concept[]>(chapterId ? `/admin/concepts?chapter_id=${chapterId}` : '/admin/concepts');
+export const createConcept = (payload: {
+  chapter_id: string;
+  order_index: number;
+  title: string;
+  simple_explanation: string;
+  detailed_explanation: string;
+  examples?: ConceptExample[];
+  formulas_definitions?: ConceptFormula[];
+  quick_revision_notes: string;
+  syllabus_status: 'active' | 'enrichment' | 'archived';
+}) => apiRequest<Concept>('/admin/concepts', { method: 'POST', body: JSON.stringify(payload) });
+export const updateConcept = (
+  conceptId: string,
+  payload: {
+    title?: string;
+    simple_explanation?: string;
+    detailed_explanation?: string;
+    quick_revision_notes?: string;
+    examples?: ConceptExample[];
+    formulas_definitions?: ConceptFormula[];
+    syllabus_status?: 'active' | 'enrichment' | 'archived';
+    is_active?: boolean;
+  },
+) => apiRequest<Concept>(`/admin/concepts/${conceptId}`, { method: 'PATCH', body: JSON.stringify(payload) });
+
+export const listMaterials = (chapterId?: string) =>
+  apiRequest<LearningMaterial[]>(chapterId ? `/admin/materials?chapter_id=${chapterId}` : '/admin/materials');
+export const createMaterial = (payload: {
+  chapter_id: string;
+  concept_id?: string | null;
+  title: string;
+  material_type: 'pdf' | 'note' | 'video_link' | 'worksheet';
+  content_body?: string;
+  storage_path?: string;
+  is_published?: boolean;
+}) => apiRequest<LearningMaterial>('/admin/materials', { method: 'POST', body: JSON.stringify(payload) });
+export const updateMaterial = (materialId: string, payload: { is_published?: boolean }) =>
+  apiRequest<LearningMaterial>(`/admin/materials/${materialId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+
+export const listStudents = () => apiRequest<StudentRecord[]>('/admin/students');
+export const createStudent = (payload: {
+  email: string;
+  full_name: string;
+  phone?: string;
+  class_id: string;
+  academic_year: string;
+  batch_name?: string;
+  roll_number?: string;
+  subject_ids: string[];
+  parent?: {
+    email: string;
+    full_name: string;
+    phone?: string;
+    relationship: 'mother' | 'father' | 'guardian';
+  };
+}) => apiRequest<StudentRecord>('/admin/students', { method: 'POST', body: JSON.stringify(payload) });
+export const updateStudentStatus = (studentId: string, payload: { is_active?: boolean }) =>
+  apiRequest<StudentRecord>(`/admin/students/${studentId}`, { method: 'PATCH', body: JSON.stringify(payload) });
+
+export const listTeachers = () => apiRequest<TeacherRecord[]>('/admin/teachers');
+export const createTeacher = (payload: {
+  email: string;
+  full_name: string;
+  phone?: string;
+  employee_code?: string;
+  subject_expertise: string[];
+  qualification?: string;
+}) => apiRequest<TeacherRecord>('/admin/teachers', { method: 'POST', body: JSON.stringify(payload) });
+
+export const listTeacherAllocations = () =>
+  apiRequest<TeacherAllocation[]>('/admin/allocations/teacher-student');
+export const createTeacherAllocation = (payload: {
+  teacher_id: string;
+  student_id: string;
+  subject_id: string;
+  academic_year: string;
+}) =>
+  apiRequest<TeacherAllocation>('/admin/allocations/teacher-student', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+export const deactivateTeacherAllocation = (allocationId: string) =>
+  apiRequest<void>(`/admin/allocations/teacher-student/${allocationId}`, { method: 'DELETE' });
+
+export const mapStudentSubject = (payload: {
+  student_id: string;
+  subject_id: string;
+  academic_year: string;
+}) =>
+  apiRequest<StudentSubjectMapping>('/admin/allocations/student-subject', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
