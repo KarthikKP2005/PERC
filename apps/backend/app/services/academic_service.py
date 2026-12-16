@@ -829,7 +829,11 @@ def get_student_chapter_detail(
     concepts = list(
         db.scalars(
             select(Concept)
-            .where(Concept.chapter_id == chapter.id, Concept.is_active.is_(True))
+            .where(
+                Concept.chapter_id == chapter.id,
+                Concept.is_active.is_(True),
+                Concept.syllabus_status != "archived",
+            )
             .order_by(Concept.order_index.asc())
         ).all()
     )
@@ -854,7 +858,7 @@ def get_student_concept_detail(
 ) -> StudentConceptDetailOut:
     student = _require_student_profile(db, user)
     concept = _get_or_404(db, Concept, concept_id, "Concept")
-    if not concept.is_active:
+    if not concept.is_active or concept.syllabus_status == "archived":
         raise HTTPException(status_code=404, detail="Concept not found.")
 
     chapter = _get_or_404(db, Chapter, concept.chapter_id, "Chapter")
@@ -867,7 +871,11 @@ def get_student_concept_detail(
     ordered_ids = list(
         db.scalars(
             select(Concept.id)
-            .where(Concept.chapter_id == chapter.id, Concept.is_active.is_(True))
+            .where(
+                Concept.chapter_id == chapter.id,
+                Concept.is_active.is_(True),
+                Concept.syllabus_status != "archived",
+            )
             .order_by(Concept.order_index.asc())
         ).all()
     )

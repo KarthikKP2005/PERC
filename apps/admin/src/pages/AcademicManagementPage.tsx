@@ -4,19 +4,23 @@ import {
   createClass,
   createConcept,
   createMaterial,
+  createQuestion,
   createSubject,
   initializeCbseClass10,
   listChapters,
   listClasses,
   listConcepts,
   listMaterials,
+  listQuestions,
   listSubjects,
+  seedCbseQuestions,
   updateChapter,
   updateConcept,
   updateMaterial,
   type Chapter,
   type Concept,
   type LearningMaterial,
+  type QuestionRecord,
   type SchoolClass,
   type Subject,
 } from '../api/client';
@@ -31,6 +35,7 @@ export function AcademicManagementPage() {
   const [selectedChapterId, setSelectedChapterId] = useState<string>('');
   const [concepts, setConcepts] = useState<Concept[]>([]);
   const [materials, setMaterials] = useState<LearningMaterial[]>([]);
+  const [questions, setQuestions] = useState<QuestionRecord[]>([]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -51,11 +56,25 @@ export function AcademicManagementPage() {
   const [conceptNotes, setConceptNotes] = useState('');
   const [conceptStatus, setConceptStatus] = useState<'active' | 'enrichment' | 'archived'>('active');
   const [editingConceptId, setEditingConceptId] = useState<string | null>(null);
+  const [editSimple, setEditSimple] = useState('');
   const [editDetailed, setEditDetailed] = useState('');
   const [editNotes, setEditNotes] = useState('');
+  const [editExamplesJson, setEditExamplesJson] = useState('[]');
+  const [editFormulasJson, setEditFormulasJson] = useState('[]');
   const [materialTitle, setMaterialTitle] = useState('');
   const [materialType, setMaterialType] = useState<'note' | 'pdf' | 'video_link' | 'worksheet'>('note');
   const [materialBody, setMaterialBody] = useState('');
+  const [qConceptId, setQConceptId] = useState('');
+  const [qType, setQType] = useState<'mcq' | 'numerical'>('mcq');
+  const [qDifficulty, setQDifficulty] = useState<'easy' | 'medium' | 'hard'>('easy');
+  const [qPrompt, setQPrompt] = useState('');
+  const [qExplanation, setQExplanation] = useState('');
+  const [qNumericVal, setQNumericVal] = useState('');
+  const [qOptA, setQOptA] = useState('');
+  const [qOptB, setQOptB] = useState('');
+  const [qOptC, setQOptC] = useState('');
+  const [qOptD, setQOptD] = useState('');
+  const [qCorrectOpt, setQCorrectOpt] = useState<'A' | 'B' | 'C' | 'D'>('A');
 
   const loadHierarchy = useCallback(async () => {
     setLoading(true);
@@ -83,26 +102,34 @@ export function AcademicManagementPage() {
           setSelectedChapterId(activeChId);
 
           if (activeChId) {
-            const [cList, mList] = await Promise.all([
+            const [cList, mList, qList] = await Promise.all([
               listConcepts(activeChId),
               listMaterials(activeChId),
+              listQuestions(activeChId),
             ]);
             setConcepts(cList);
             setMaterials(mList);
+            setQuestions(qList);
+            if (!qConceptId && cList[0]) {
+              setQConceptId(cList[0].id);
+            }
           } else {
             setConcepts([]);
             setMaterials([]);
+            setQuestions([]);
           }
         } else {
           setChapters([]);
           setConcepts([]);
           setMaterials([]);
+          setQuestions([]);
         }
       } else {
         setSubjects([]);
         setChapters([]);
         setConcepts([]);
         setMaterials([]);
+        setQuestions([]);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load academic structure.');
@@ -147,6 +174,79 @@ export function AcademicManagementPage() {
       await loadHierarchy();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to initialize CBSE syllabus.');
+    }
+  };
+
+  const handleSeedQuestions = async () => {
+    if (!selectedClassId) return;
+    try {
+      setError(null);
+      const res = await seedCbseQuestions(selectedClassId);
+      setNotice(`Question bank updated: ${res.questions_created} CBSE Class 10 questions added.`);
+      await loadHierarchy();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to seed question bank.');
+    }
+  };
+
+  const handleCreateQuestion = async (e: FormEvent) => {
+    e.preventDefault();
+    const targetConcept = qConceptId || concepts[0]?.id;
+    if (!targetConcept || qPrompt.trim().length < 5) {
+      setError('Select a concept and enter a question prompt (at least 5 characters).');
+      return;
+    }
+    try {
+      setError(null);
+      if (qType === 'numerical') {
+        const val = Number(qNumericVal);
+        if (Number.isNaN(val) || !qNumericVal.trim()) {
+          setError('Enter a valid numeric answer.');
+          return;
+        }
+        await createQuestion({
+          concept_id: targetConcept,
+          question_type: 'numerical',
+          difficulty: qDifficulty,
+          prompt: qPrompt.trim(),
+          correct_answer: { value: val },
+          numeric_tolerance: 0.01,
+          explanation: qExplanation.trim(),
+          marks: 1,
+          options: [],
+        });
+      } else {
+        const opts = [
+          { option_label: 'A', option_text: qOptA.trim(), is_correct: qCorrectOpt === 'A', order_index: 1 },
+          { option_label: 'B', option_text: qOptB.trim(), is_correct: qCorrectOpt === 'B', order_index: 2 },
+          { option_label: 'C', option_text: qOptC.trim(), is_correct: qCorrectOpt === 'C', order_index: 3 },
+          { option_label: 'D', option_text: qOptD.trim(), is_correct: qCorrectOpt === 'D', order_index: 4 },
+        ].filter((o) => o.option_text.length > 0);
+        if (opts.length < 2 || !opts.some((o) => o.is_correct)) {
+          setError('Provide at least 2 MCQ options and mark the correct option.');
+          return;
+        }
+        await createQuestion({
+          concept_id: targetConcept,
+          question_type: 'mcq',
+          difficulty: qDifficulty,
+          prompt: qPrompt.trim(),
+          correct_answer: {},
+          explanation: qExplanation.trim(),
+          marks: 1,
+          options: opts,
+        });
+      }
+      setQPrompt('');
+      setQExplanation('');
+      setQNumericVal('');
+      setQOptA('');
+      setQOptB('');
+      setQOptC('');
+      setQOptD('');
+      await loadHierarchy();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to create question.');
     }
   };
 
@@ -259,13 +359,22 @@ export function AcademicManagementPage() {
           </p>
         </div>
         {selectedClassId && (
-          <button
-            type="button"
-            onClick={() => void handleInitCbse()}
-            className="rounded-lg bg-brand-600 px-4 py-2 text-xs font-semibold text-white hover:bg-brand-700"
-          >
-            Initialize CBSE Class 10 (Maths & Science)
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => void handleInitCbse()}
+              className="rounded-lg bg-brand-600 px-4 py-2 text-xs font-semibold text-white hover:bg-brand-700"
+            >
+              Initialize CBSE Class 10 (Maths & Science)
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSeedQuestions()}
+              className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+            >
+              Seed Question Bank
+            </button>
+          </div>
         )}
       </div>
 
@@ -507,8 +616,13 @@ export function AcademicManagementPage() {
                             setEditingConceptId(null);
                           } else {
                             setEditingConceptId(c.id);
+                            setEditSimple(c.simple_explanation);
                             setEditDetailed(c.detailed_explanation);
                             setEditNotes(c.quick_revision_notes);
+                            setEditExamplesJson(JSON.stringify(c.examples ?? [], null, 2));
+                            setEditFormulasJson(
+                              JSON.stringify(c.formulas_definitions ?? [], null, 2),
+                            );
                           }
                         }}
                         className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50"
@@ -537,6 +651,13 @@ export function AcademicManagementPage() {
                   {editingConceptId === c.id && (
                     <div className="mt-3 space-y-2 border-t border-slate-100 pt-3">
                       <textarea
+                        value={editSimple}
+                        onChange={(e) => setEditSimple(e.target.value)}
+                        rows={2}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                        placeholder="Simple explanation"
+                      />
+                      <textarea
                         value={editDetailed}
                         onChange={(e) => setEditDetailed(e.target.value)}
                         rows={3}
@@ -550,17 +671,49 @@ export function AcademicManagementPage() {
                         className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
                         placeholder="Quick revision notes"
                       />
+                      <label className="block text-[11px] font-semibold text-slate-600">
+                        Structured Examples (JSON)
+                      </label>
+                      <textarea
+                        value={editExamplesJson}
+                        onChange={(e) => setEditExamplesJson(e.target.value)}
+                        rows={4}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-[11px]"
+                      />
+                      <label className="block text-[11px] font-semibold text-slate-600">
+                        Formulas & Definitions (JSON)
+                      </label>
+                      <textarea
+                        value={editFormulasJson}
+                        onChange={(e) => setEditFormulasJson(e.target.value)}
+                        rows={3}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-[11px]"
+                      />
                       <button
                         type="button"
-                        onClick={() =>
-                          void updateConcept(c.id, {
-                            detailed_explanation: editDetailed,
-                            quick_revision_notes: editNotes,
-                          }).then(() => {
-                            setEditingConceptId(null);
-                            return loadHierarchy();
-                          })
-                        }
+                        onClick={() => {
+                          try {
+                            const parsedExamples = JSON.parse(editExamplesJson);
+                            const parsedFormulas = JSON.parse(editFormulasJson);
+                            if (!Array.isArray(parsedExamples) || !Array.isArray(parsedFormulas)) {
+                              setError('Examples and Formulas JSON must be arrays.');
+                              return;
+                            }
+                            setError(null);
+                            void updateConcept(c.id, {
+                              simple_explanation: editSimple,
+                              detailed_explanation: editDetailed,
+                              quick_revision_notes: editNotes,
+                              examples: parsedExamples,
+                              formulas_definitions: parsedFormulas,
+                            }).then(() => {
+                              setEditingConceptId(null);
+                              return loadHierarchy();
+                            });
+                          } catch {
+                            setError('Invalid JSON in Examples or Formulas field.');
+                          }
+                        }}
                         className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white"
                       >
                         Save Concept Content
@@ -645,6 +798,131 @@ export function AcademicManagementPage() {
           )}
         </section>
       </div>
+
+      {/* Question Bank */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+        <h3 className="text-sm font-semibold text-slate-900">
+          6. Question Bank ({questions.length} in Selected Chapter)
+        </h3>
+        <form onSubmit={(e) => void handleCreateQuestion(e)} className="space-y-3">
+          <div className="grid gap-2 sm:grid-cols-3">
+            <select
+              value={qConceptId || concepts[0]?.id || ''}
+              onChange={(e) => setQConceptId(e.target.value)}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
+            >
+              {concepts.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.order_index}. {c.title}
+                </option>
+              ))}
+            </select>
+            <select
+              value={qType}
+              onChange={(e) => setQType(e.target.value as 'mcq' | 'numerical')}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
+            >
+              <option value="mcq">Multiple Choice (MCQ)</option>
+              <option value="numerical">Numerical</option>
+            </select>
+            <select
+              value={qDifficulty}
+              onChange={(e) => setQDifficulty(e.target.value as 'easy' | 'medium' | 'hard')}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
+            >
+              <option value="easy">Easy</option>
+              <option value="medium">Medium</option>
+              <option value="hard">Hard</option>
+            </select>
+          </div>
+          <input
+            value={qPrompt}
+            onChange={(e) => setQPrompt(e.target.value)}
+            placeholder="Question prompt"
+            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+          />
+          {qType === 'numerical' ? (
+            <input
+              value={qNumericVal}
+              onChange={(e) => setQNumericVal(e.target.value)}
+              placeholder="Exact numeric answer (e.g., 13)"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          ) : (
+            <div className="grid gap-2 sm:grid-cols-2">
+              <input
+                value={qOptA}
+                onChange={(e) => setQOptA(e.target.value)}
+                placeholder="Option A"
+                className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              />
+              <input
+                value={qOptB}
+                onChange={(e) => setQOptB(e.target.value)}
+                placeholder="Option B"
+                className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              />
+              <input
+                value={qOptC}
+                onChange={(e) => setQOptC(e.target.value)}
+                placeholder="Option C (optional)"
+                className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              />
+              <input
+                value={qOptD}
+                onChange={(e) => setQOptD(e.target.value)}
+                placeholder="Option D (optional)"
+                className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              />
+              <select
+                value={qCorrectOpt}
+                onChange={(e) => setQCorrectOpt(e.target.value as 'A' | 'B' | 'C' | 'D')}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              >
+                <option value="A">Correct: A</option>
+                <option value="B">Correct: B</option>
+                <option value="C">Correct: C</option>
+                <option value="D">Correct: D</option>
+              </select>
+            </div>
+          )}
+          <div className="flex gap-2">
+            <input
+              value={qExplanation}
+              onChange={(e) => setQExplanation(e.target.value)}
+              placeholder="Explanation shown after answer submission"
+              className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <button
+              type="submit"
+              className="rounded-lg bg-brand-600 px-4 py-2 text-xs font-semibold text-white"
+            >
+              Add Question
+            </button>
+          </div>
+        </form>
+
+        {questions.length === 0 ? (
+          <EmptyState
+            title="No questions in this chapter yet"
+            description="Click 'Seed Question Bank' above or add custom questions here."
+          />
+        ) : (
+          <ul className="space-y-2">
+            {questions.map((q) => (
+              <li key={q.id} className="rounded-lg border border-slate-200 p-3 text-sm">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-slate-900">{q.prompt}</span>
+                  <span className="shrink-0 rounded bg-slate-100 px-2 py-0.5 text-xs uppercase text-slate-600">
+                    {q.question_type} • {q.difficulty}
+                  </span>
+                </div>
+                {q.explanation && <p className="mt-1 text-xs text-slate-500">{q.explanation}</p>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
     </div>
   );
 }

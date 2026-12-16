@@ -102,9 +102,13 @@ def update_concept(concept_id: uuid.UUID, payload: ConceptUpdate, _: User = admi
 
 
 @router.post("/syllabus/initialize-cbse-10/{class_id}", response_model=SyllabusInitOut)
-def seed_cbse_class10(class_id: uuid.UUID, _: User = admin_guard, db: Session = Depends(get_db)):
+def seed_cbse_class10(
+    class_id: uuid.UUID,
+    current_user: User = admin_guard,
+    db: Session = Depends(get_db),
+):
     try:
-        return initialize_cbse_class10_syllabus(db, class_id)
+        return initialize_cbse_class10_syllabus(db, class_id, uploaded_by=current_user.id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

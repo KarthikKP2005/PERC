@@ -130,6 +130,333 @@ export interface StudentConceptDetail {
   materials: StudentMaterialItem[];
 }
 
+export interface QuestionOptionPublic {
+  id: string;
+  option_label: string;
+  option_text: string;
+  order_index: number;
+}
+
+export interface QuestionPublic {
+  id: string;
+  concept_id: string;
+  question_type: 'mcq' | 'numerical' | 'subjective';
+  difficulty: 'easy' | 'medium' | 'hard';
+  prompt: string;
+  marks: number;
+  options: QuestionOptionPublic[];
+}
+
+export interface PracticeFeedback {
+  attempt_id: string;
+  question_id: string;
+  is_correct: boolean | null;
+  marks_awarded: number;
+  max_marks: number;
+  correct_answer_display: string;
+  explanation: string;
+  concept_accuracy_pct: number | null;
+  concept_mastery_status: string;
+}
+
+export interface StudentTestSummary {
+  id: string;
+  subject_id: string;
+  subject_name: string;
+  chapter_id: string | null;
+  title: string;
+  test_type: 'weekly' | 'practice' | 'diagnostic';
+  total_marks: number;
+  duration_minutes: number;
+  latest_attempt_id: string | null;
+  latest_attempt_status: string | null;
+  latest_score: number | null;
+  latest_accuracy_pct: number | null;
+}
+
+export interface TestAttemptStart {
+  attempt_id: string;
+  test_id: string;
+  title: string;
+  duration_minutes: number;
+  total_marks: number;
+  started_at: string;
+  remaining_seconds: number;
+  questions: QuestionPublic[];
+}
+
+export interface AnswerEvaluation {
+  question_id: string;
+  prompt: string;
+  question_type: 'mcq' | 'numerical' | 'subjective';
+  selected_option_id: string | null;
+  answer_text: string | null;
+  is_correct: boolean | null;
+  marks_awarded: number;
+  max_marks: number;
+  correct_answer_display: string;
+  explanation: string;
+  feedback_note: string | null;
+}
+
+export interface TestAttemptReview {
+  attempt_id: string;
+  test_id: string | null;
+  title: string;
+  status: string;
+  started_at: string;
+  submitted_at: string | null;
+  total_score: number;
+  max_score: number;
+  accuracy_pct: number;
+  answers: AnswerEvaluation[];
+}
+
+export interface TeacherQuestionItem {
+  id: string;
+  concept_id: string;
+  question_type: 'mcq' | 'numerical' | 'subjective';
+  difficulty: 'easy' | 'medium' | 'hard';
+  prompt: string;
+  marks: number;
+}
+
+export interface TeacherTestItem {
+  id: string;
+  subject_id: string;
+  chapter_id: string | null;
+  title: string;
+  test_type: string;
+  total_marks: number;
+  duration_minutes: number;
+  status: string;
+  question_count: number;
+}
+
+export interface TeacherAttemptSummary {
+  attempt_id: string;
+  test_id: string;
+  student_id: string;
+  student_name: string;
+  status: string;
+  total_score: number;
+  max_score: number;
+  accuracy_pct: number;
+  pending_subjective_count: number;
+}
+
+export interface ConceptMasteryBreakdown {
+  concept_id: string;
+  concept_title: string;
+  chapter_id: string;
+  chapter_title: string;
+  subject_id: string;
+  subject_name: string;
+  syllabus_status: string;
+  attempted_count: number;
+  correct_count: number;
+  incorrect_count: number;
+  raw_accuracy_pct: number;
+  difficulty_weighted_pct: number;
+  recent_accuracy_pct: number;
+  consistency_pct: number;
+  mastery_score: number;
+  avg_time_seconds: number;
+  mastery_status: string;
+  is_sufficient_data: boolean;
+}
+
+export interface SubjectPerformance {
+  subject_id: string;
+  subject_name: string;
+  attempted_questions: number;
+  accuracy_pct: number | null;
+  mastered_concepts: number;
+  total_core_concepts: number;
+}
+
+export interface ChapterProgress {
+  chapter_id: string;
+  chapter_title: string;
+  subject_name: string;
+  total_core_concepts: number;
+  mastered_concepts: number;
+  student_mastery_pct: number;
+  teaching_completed_concepts: number;
+  teaching_completion_pct: number;
+}
+
+export interface TestHistoryItem {
+  attempt_id: string;
+  title: string;
+  attempt_mode: string;
+  total_score: number;
+  max_score: number;
+  accuracy_pct: number;
+  status: string;
+  submitted_at: string | null;
+}
+
+export interface RevisionScheduleItem {
+  id: string;
+  concept_id: string;
+  concept_title: string;
+  source_type: string;
+  scheduled_for: string;
+  priority: string;
+  status: string;
+  recommended_question_ids: string[];
+}
+
+export interface StudentProgress {
+  student_id: string;
+  student_name: string;
+  overall_accuracy_pct: number | null;
+  practice_accuracy_pct: number | null;
+  learning_consistency_pct: number | null;
+  total_questions_attempted: number;
+  min_attempts_required: number;
+  subject_performance: SubjectPerformance[];
+  chapter_progress: ChapterProgress[];
+  concept_mastery: ConceptMasteryBreakdown[];
+  test_history: TestHistoryItem[];
+  pending_revisions: RevisionScheduleItem[];
+}
+
+export interface IncorrectQuestion {
+  question_id: string;
+  prompt: string;
+  difficulty: string;
+  question_type: string;
+  explanation: string;
+  answered_at: string;
+}
+
+export interface RecommendedQuestion {
+  id: string;
+  concept_id: string;
+  prompt: string;
+  difficulty: string;
+  question_type: string;
+}
+
+export interface WeakConceptDetail {
+  concept_id: string;
+  concept_title: string;
+  subject_name: string;
+  chapter_title: string;
+  metrics: ConceptMasteryBreakdown;
+  incorrect_questions: IncorrectQuestion[];
+  recommended_questions: RecommendedQuestion[];
+  revision_suggestion: string;
+  scheduled_revision_date: string | null;
+}
+
+export interface WeakConceptsResponse {
+  min_attempts_required: number;
+  weak_concepts: WeakConceptDetail[];
+  insufficient_data_concepts: ConceptMasteryBreakdown[];
+}
+
+export interface TeacherAttemptAnswerItem {
+  question_id: string;
+  prompt: string;
+  question_type: string;
+  max_marks: number;
+  selected_option_id: string | null;
+  answer_text: string | null;
+  is_correct: boolean | null;
+  marks_awarded: number;
+  feedback_note: string | null;
+}
+
+export interface TeacherAttemptDetail {
+  attempt_id: string;
+  test_id: string;
+  test_title: string;
+  student_id: string;
+  student_name: string;
+  status: string;
+  total_score: number;
+  max_score: number;
+  accuracy_pct: number;
+  answers: TeacherAttemptAnswerItem[];
+}
+
+export interface AttendanceRecord {
+  id: string;
+  student_id: string;
+  attendance_date: string;
+  status: 'present' | 'absent' | 'late' | 'excused';
+  remarks: string | null;
+}
+
+export interface InterventionItem {
+  id: string;
+  teacher_id: string;
+  student_id: string;
+  student_name: string;
+  trigger_reason: string;
+  weak_concept_ids: string[];
+  recommended_action: string | null;
+  status: string;
+  approved_at: string | null;
+  created_at: string;
+}
+
+export interface TeacherStudentAnalytics {
+  progress: StudentProgress;
+  weak_concepts: WeakConceptsResponse;
+}
+
+export interface TeacherFeedbackItem {
+  id: string;
+  teacher_name: string | null;
+  category: string;
+  feedback_text: string;
+  created_at: string;
+}
+
+export interface ParentChildDetail {
+  student_id: string;
+  student_name: string;
+  class_name: string | null;
+  attendance_pct: number | null;
+  completed_chapters_count: number;
+  total_chapters_count: number;
+  strong_concepts: string[];
+  weak_concepts: string[];
+  test_history: { title: string; total_score: number; max_score: number; accuracy_pct: number; status: string }[];
+  pending_assignments: { id: string; title: string; status: string; due_at: string }[];
+  teacher_feedback: TeacherFeedbackItem[];
+  upcoming_examinations: { id: string; title: string; event_date: string }[];
+}
+
+export interface ParentAttendanceSummary {
+  student_id: string;
+  student_name: string;
+  total_days: number;
+  present_days: number;
+  absent_days: number;
+  late_days: number;
+  attendance_pct: number | null;
+  records: AttendanceRecord[];
+}
+
+export interface WeeklyReportItem {
+  id: string;
+  student_id: string;
+  student_name: string | null;
+  week_start: string;
+  week_end: string;
+  attendance_pct: number;
+  avg_test_score: number;
+  practice_accuracy_pct: number;
+  whatsapp_sim_status: string;
+  summary_json: Record<string, unknown>;
+  generated_at: string;
+}
+
 export interface LearningMaterialItem {
   id: string;
   chapter_id: string;
@@ -225,3 +552,129 @@ export const fetchStudentChapterDetail = (chapterId: string) =>
   apiRequest<StudentChapterDetail>(`/student/chapters/${chapterId}`);
 export const fetchStudentConceptDetail = (conceptId: string) =>
   apiRequest<StudentConceptDetail>(`/student/concepts/${conceptId}`);
+
+export const fetchPracticeQuestions = (conceptId: string, difficulty?: string) =>
+  apiRequest<QuestionPublic[]>(
+    difficulty && difficulty !== 'all'
+      ? `/student/practice/concepts/${conceptId}?difficulty=${difficulty}`
+      : `/student/practice/concepts/${conceptId}`,
+  );
+
+export const submitPracticeAnswer = (payload: {
+  question_id: string;
+  selected_option_id?: string | null;
+  answer_text?: string | null;
+  time_taken_seconds: number;
+}) =>
+  apiRequest<PracticeFeedback>('/student/practice/submit', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const fetchStudentTests = () => apiRequest<StudentTestSummary[]>('/student/tests');
+export const startWeeklyTest = (testId: string) =>
+  apiRequest<TestAttemptStart>(`/student/tests/${testId}/start`, { method: 'POST' });
+export const submitWeeklyTest = (
+  attemptId: string,
+  answers: {
+    question_id: string;
+    selected_option_id?: string | null;
+    answer_text?: string | null;
+    time_taken_seconds: number;
+  }[],
+) =>
+  apiRequest<TestAttemptReview>(`/student/tests/attempts/${attemptId}/submit`, {
+    method: 'POST',
+    body: JSON.stringify({ answers }),
+  });
+export const fetchTestAttemptReview = (attemptId: string) =>
+  apiRequest<TestAttemptReview>(`/student/tests/attempts/${attemptId}`);
+
+export const fetchTeacherQuestions = (subjectId?: string) =>
+  apiRequest<TeacherQuestionItem[]>(
+    subjectId ? `/teacher/questions?subject_id=${subjectId}` : '/teacher/questions',
+  );
+export const fetchTeacherTests = () => apiRequest<TeacherTestItem[]>('/teacher/tests');
+export const createTeacherTest = (payload: {
+  subject_id: string;
+  chapter_id?: string | null;
+  title: string;
+  duration_minutes: number;
+  questions: { question_id: string; order_index: number; marks: number }[];
+}) =>
+  apiRequest<TeacherTestItem>('/teacher/tests', {
+    method: 'POST',
+    body: JSON.stringify({ ...payload, test_type: 'weekly', status: 'published' }),
+  });
+export const fetchTeacherTestAttempts = (testId: string) =>
+  apiRequest<TeacherAttemptSummary[]>(`/teacher/tests/${testId}/attempts`);
+
+export const fetchStudentProgress = () =>
+  apiRequest<StudentProgress>('/student/analytics/progress');
+export const fetchStudentWeakConcepts = () =>
+  apiRequest<WeakConceptsResponse>('/student/analytics/weak-concepts');
+export const completeRevisionItem = (revisionId: string) =>
+  apiRequest<RevisionScheduleItem>(`/student/revisions/${revisionId}/complete`, {
+    method: 'POST',
+  });
+
+export const fetchTeacherAttemptDetail = (attemptId: string) =>
+  apiRequest<TeacherAttemptDetail>(`/teacher/attempts/${attemptId}`);
+export const evaluateSubjectiveAttempt = (
+  attemptId: string,
+  grades: { question_id: string; marks_awarded: number; is_correct: boolean; feedback_note?: string }[],
+) =>
+  apiRequest<TestAttemptReview>(`/teacher/attempts/${attemptId}/evaluate`, {
+    method: 'POST',
+    body: JSON.stringify({ grades }),
+  });
+
+export const recordTeacherAttendance = (payload: {
+  attendance_date: string;
+  subject_id?: string | null;
+  records: { student_id: string; status: 'present' | 'absent' | 'late' | 'excused'; remarks?: string }[];
+}) =>
+  apiRequest<AttendanceRecord[]>('/teacher/attendance', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const fetchTeacherStudentAttendance = (studentId: string) =>
+  apiRequest<AttendanceRecord[]>(`/teacher/attendance/${studentId}`);
+export const fetchTeacherStudentAnalytics = (studentId: string) =>
+  apiRequest<TeacherStudentAnalytics>(`/teacher/analytics/students/${studentId}`);
+export const postTeacherFeedback = (payload: {
+  student_id: string;
+  category: 'academic' | 'attendance' | 'intervention' | 'praise';
+  feedback_text: string;
+  requires_parent_visibility: boolean;
+}) =>
+  apiRequest<TeacherFeedbackItem>('/teacher/feedback', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const fetchTeacherInterventions = () =>
+  apiRequest<InterventionItem[]>('/teacher/interventions');
+export const reviewTeacherIntervention = (
+  interventionId: string,
+  action: 'approve' | 'resolve' | 'dismiss',
+  recommendedAction?: string,
+) =>
+  apiRequest<InterventionItem>(`/teacher/interventions/${interventionId}/review`, {
+    method: 'POST',
+    body: JSON.stringify({
+      action,
+      recommended_action: recommendedAction,
+      notify_parent: true,
+    }),
+  });
+export const generateTeacherStudentReport = (studentId: string) =>
+  apiRequest<WeeklyReportItem>(`/teacher/reports/generate/${studentId}`, { method: 'POST' });
+
+export const fetchParentChildProgress = (studentId: string) =>
+  apiRequest<ParentChildDetail>(`/parent/children/${studentId}/progress`);
+export const fetchParentChildAttendance = (studentId: string) =>
+  apiRequest<ParentAttendanceSummary>(`/parent/children/${studentId}/attendance`);
+export const fetchParentChildReports = (studentId: string) =>
+  apiRequest<WeeklyReportItem[]>(`/parent/children/${studentId}/reports`);

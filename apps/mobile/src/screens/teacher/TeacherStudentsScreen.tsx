@@ -1,10 +1,21 @@
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useCallback, useEffect, useState } from 'react';
-import { Text, View } from 'react-native';
-import { fetchTeacherStudents, type TeacherAssignedStudent } from '../../api/client';
+import { Pressable, Text, View } from 'react-native';
+import {
+  fetchTeacherInterventions,
+  fetchTeacherStudents,
+  type InterventionItem,
+  type TeacherAssignedStudent,
+} from '../../api/client';
 import { EmptyState, ErrorState, LoadingState, ScreenContainer } from '../../components/StateViews';
+import type { TeacherStudentsStackParamList } from '../../navigation/TeacherStudentsStackNavigator';
 
 export function TeacherStudentsScreen() {
+  const navigation =
+    useNavigation<NativeStackNavigationProp<TeacherStudentsStackParamList>>();
   const [students, setStudents] = useState<TeacherAssignedStudent[]>([]);
+  const [interventions, setInterventions] = useState<InterventionItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -12,7 +23,12 @@ export function TeacherStudentsScreen() {
     setLoading(true);
     setError(null);
     try {
-      setStudents(await fetchTeacherStudents());
+      const [sList, ivList] = await Promise.all([
+        fetchTeacherStudents(),
+        fetchTeacherInterventions(),
+      ]);
+      setStudents(sList);
+      setInterventions(ivList);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load assigned students.');
     } finally {
@@ -33,12 +49,37 @@ export function TeacherStudentsScreen() {
     );
   }
 
+  const pendingInterventions = interventions.filter((i) => i.status === 'pending_review');
+
   return (
     <ScreenContainer>
       <Text className="text-xl font-bold text-slate-900">Assigned Students</Text>
       <Text className="mb-4 mt-1 text-xs text-slate-500">
-        Only students allocated to your subjects appear here.
+        Tap a student to inspect analytics, approve interventions, or send feedback.
       </Text>
+
+      {pendingInterventions.length > 0 ? (
+        <View className="mb-4 rounded-2xl border border-rose-200 bg-rose-50 p-4">
+          <Text className="text-xs font-bold uppercase text-rose-800">
+            {pendingInterventions.length} Intervention Alert(s) Pending Review
+          </Text>
+          {pendingInterventions.map((iv) => (
+            <Pressable
+              key={iv.id}
+              onPress={() =>
+                navigation.navigate('StudentDetail', {
+                  studentId: iv.student_id,
+                  studentName: iv.student_name,
+                })
+              }
+              className="mt-2 rounded-xl bg-white p-3"
+            >
+              <Text className="text-xs font-bold text-slate-900">{iv.student_name}</Text>
+              <Text className="mt-0.5 text-xs text-rose-700">{iv.trigger_reason}</Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
 
       {students.length === 0 ? (
         <EmptyState
@@ -47,9 +88,15 @@ export function TeacherStudentsScreen() {
         />
       ) : (
         students.map((st) => (
-          <View
+          <Pressable
             key={`${st.student_id}-${st.subject_id}`}
-            className="mb-3 rounded-2xl border border-slate-200 bg-white p-4"
+            onPress={() =>
+              navigation.navigate('StudentDetail', {
+                studentId: st.student_id,
+                studentName: st.full_name,
+              })
+            }
+            className="mb-3 rounded-2xl border border-slate-200 bg-white p-4 active:opacity-80"
           >
             <View className="flex-row items-center justify-between">
               <Text className="text-base font-semibold text-slate-900">{st.full_name}</Text>
@@ -60,8 +107,10 @@ export function TeacherStudentsScreen() {
             <Text className="mt-1 text-xs text-slate-500">
               {st.class_name ?? 'Class 10'} {st.batch_name ? `• ${st.batch_name}` : ''}
             </Text>
-            <Text className="mt-0.5 text-xs text-slate-400">{st.email}</Text>
-          </View>
+            <Text className="mt-1 text-xs font-semibold text-brand-600">
+              View Progress & Interventions →
+            </Text>
+          </Pressable>
         ))
       )}
     </ScreenContainer>

@@ -1,0 +1,674 @@
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict, Iterable, List, Optional
+import uuid
+
+from fastapi import HTTPException, status
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.analytics.engine import ConceptMetrics, RuleBasedMasteryCalculator
+from app.analytics.recommender import RuleBasedQuestionRecommender
+from app.core.config import Settings
+from app.models import (
+    Chapter,
+    Concept,
+    ConceptPerformance,
+    ConceptTeachingProgress,
+    Question,
+    RevisionSchedule,
+    SchoolClass,
+    StudentAnswer,
+    StudentProfile,
+    StudentSubjectMapping,
+    Subject,
+    TeacherProfile,
+    TeacherStudentMapping,
+    Test,
+    TestAttempt,
+    User,
+)
+from app.schemas.analytics import (
+    AdminAnalyticsOverviewOut,
+    AdminConceptAnalyticsOut,
+    AdminStudentAttentionOut,
+    AttemptTrendPointOut,
+    ChapterProgressOut,
+    ConceptMasteryBreakdownOut,
+    IncorrectQuestionOut,
+    RecommendedQuestionOut,
+    RevisionScheduleItemOut,
+    StudentProgressOut,
+    SubjectPerformanceOut,
+    TeacherStudentAnalyticsOut,
+    TestHistoryItemOut,
+    WeakConceptDetailOut,
+    WeakConceptsResponseOut,
+)
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _fetch_concept_attempt_records(
+    db: Session, student_id: uuid.UUID, concept_id: uuid.UUID
+) -> List[Dict[str, Any]]:
+    rows = db.execute(
+        select(
+            StudentAnswer.question_id,
+            StudentAnswer.is_correct,
+            StudentAnswer.time_taken_seconds,
+            StudentAnswer.answered_at,
+            Question.difficulty,
+            Question.question_type,
+        )
+        .join(Question, StudentAnswer.question_id == Question.id)
+        .where(
+            StudentAnswer.student_id == student_id,
+            Question.concept_id == concept_id,
+            StudentAnswer.is_correct.is_not(None),
+        )
+        .order_by(StudentAnswer.answered_at.asc())
+    ).all()
+    return [
+        {
+            "question_id": q_id,
+            "is_correct": is_corr,
+            "time_taken_seconds": t_sec or 0,
+            "answered_at": ans_at,
+            "difficulty": diff,
+            "question_type": q_type,
+        }
+        for q_id, is_corr, t_sec, ans_at, diff, q_type in rows
+    ]
+
+
+def recalculate_student_concept_performance(
+    db: Session,
+    student_id: uuid.UUID,
+    concept_ids: Iterable[uuid.UUID],
+    settings: Settings,
+) -> Dict[uuid.UUID, ConceptMetrics]:
+    """Recompute multi-factor ConceptPerformance & synchronize RevisionSchedule."""
+    calculator = RuleBasedMasteryCalculator(settings)
+    recommender = RuleBasedQuestionRecommender()
+    now = _utcnow()
+    today = date.today()
+    computed: Dict[uuid.UUID, ConceptMetrics] = {}
+
+    for concept_id in set(concept_ids):
+        records = _fetch_concept_attempt_records(db, student_id, concept_id)
+        metrics = calculator.compute(records)
+        computed[concept_id] = metrics
+        if metrics.attempted_count == 0:
+            continue
+
+        perf = db.scalar(
+            select(ConceptPerformance).where(
+                ConceptPerformance.student_id == student_id,
+                ConceptPerformance.concept_id == concept_id,
+            )
+        )
+        if perf is None:
+            perf = ConceptPerformance(
+                student_id=student_id,
+                concept_id=concept_id,
+                attempted_count=metrics.attempted_count,
+                correct_count=metrics.correct_count,
+                incorrect_count=metrics.incorrect_count,
+                accuracy_pct=metrics.raw_accuracy_pct,
+                avg_time_seconds=metrics.avg_time_seconds,
+                mastery_status=metrics.mastery_status,
+                last_attempted_at=now,
+            )
+            db.add(perf)
+        else:
+            perf.attempted_count = metrics.attempted_count
+            perf.correct_count = metrics.correct_count
+            perf.incorrect_count = metrics.incorrect_count
+            perf.accuracy_pct = metrics.raw_accuracy_pct
+            perf.avg_time_seconds = metrics.avg_time_seconds
+            perf.mastery_status = metrics.mastery_status
+            perf.last_attempted_at = now
+
+        # Manage revision schedule cleanly
+        pending_rev = db.scalar(
+            select(RevisionSchedule).where(
+                RevisionSchedule.student_id == student_id,
+                RevisionSchedule.concept_id == concept_id,
+                RevisionSchedule.status == "pending",
+            )
+        )
+        if metrics.mastery_status in ("requires_attention", "needs_improvement"):
+            candidates = [
+                {
+                    "id": q.id,
+                    "difficulty": q.difficulty,
+                    "question_type": q.question_type,
+                }
+                for q in db.scalars(
+                    select(Question).where(
+                        Question.concept_id == concept_id,
+                        Question.is_active.is_(True),
+                        Question.question_type.in_(["mcq", "numerical"]),
+                    )
+                ).all()
+            ]
+            rec_ids = [
+                str(qid)
+                for qid in recommender.select_questions(
+                    candidates, records, metrics.mastery_status, limit=4
+                )
+            ]
+            target_date = (
+                today + timedelta(days=1)
+                if metrics.mastery_status == "requires_attention"
+                else today + timedelta(days=3)
+            )
+            priority = "high" if metrics.mastery_status == "requires_attention" else "medium"
+            if pending_rev is None:
+                db.add(
+                    RevisionSchedule(
+                        student_id=student_id,
+                        concept_id=concept_id,
+                        source_type="weak_concept",
+                        scheduled_for=target_date,
+                        priority=priority,
+                        status="pending",
+                        recommended_question_ids=rec_ids,
+                    )
+                )
+            else:
+                pending_rev.priority = priority
+                pending_rev.scheduled_for = target_date
+                pending_rev.recommended_question_ids = rec_ids
+        elif metrics.mastery_status == "strong" and pending_rev is not None:
+            pending_rev.status = "completed"
+
+    return computed
+
+
+def _build_concept_breakdown(
+    db: Session,
+    student_id: uuid.UUID,
+    concept: Concept,
+    chapter: Chapter,
+    subject: Subject,
+    calculator: RuleBasedMasteryCalculator,
+) -> ConceptMasteryBreakdownOut:
+    records = _fetch_concept_attempt_records(db, student_id, concept.id)
+    metrics = calculator.compute(records)
+    return ConceptMasteryBreakdownOut(
+        concept_id=concept.id,
+        concept_title=concept.title,
+        chapter_id=chapter.id,
+        chapter_title=chapter.title,
+        subject_id=subject.id,
+        subject_name=subject.name,
+        syllabus_status=concept.syllabus_status,
+        attempted_count=metrics.attempted_count,
+        correct_count=metrics.correct_count,
+        incorrect_count=metrics.incorrect_count,
+        raw_accuracy_pct=metrics.raw_accuracy_pct,
+        difficulty_weighted_pct=metrics.difficulty_weighted_pct,
+        recent_accuracy_pct=metrics.recent_accuracy_pct,
+        consistency_pct=metrics.consistency_pct,
+        mastery_score=metrics.mastery_score,
+        avg_time_seconds=metrics.avg_time_seconds,
+        mastery_status=metrics.mastery_status,
+        is_sufficient_data=metrics.is_sufficient_data,
+    )
+
+
+def get_student_progress(
+    db: Session, student_id: uuid.UUID, settings: Settings
+) -> StudentProgressOut:
+    student = db.get(StudentProfile, student_id)
+    if student is None:
+        raise HTTPException(status_code=404, detail="Student not found.")
+    user = db.get(User, student.user_id)
+    calculator = RuleBasedMasteryCalculator(settings)
+
+    subject_ids = list(
+        db.scalars(
+            select(StudentSubjectMapping.subject_id).where(
+                StudentSubjectMapping.student_id == student.id,
+                StudentSubjectMapping.is_active.is_(True),
+            )
+        ).all()
+    )
+    subjects = (
+        list(db.scalars(select(Subject).where(Subject.id.in_(subject_ids), Subject.is_active.is_(True))).all())
+        if subject_ids
+        else []
+    )
+
+    concept_breakdowns: List[ConceptMasteryBreakdownOut] = []
+    subject_perf_out: List[SubjectPerformanceOut] = []
+    chapter_prog_out: List[ChapterProgressOut] = []
+
+    for subj in subjects:
+        chapters = list(
+            db.scalars(
+                select(Chapter)
+                .where(
+                    Chapter.subject_id == subj.id,
+                    Chapter.is_published.is_(True),
+                    Chapter.is_active.is_(True),
+                )
+                .order_by(Chapter.chapter_number.asc())
+            ).all()
+        )
+        subj_attempted = 0
+        subj_correct = 0
+        subj_mastered = 0
+        subj_core_total = 0
+
+        for ch in chapters:
+            concepts = list(
+                db.scalars(
+                    select(Concept)
+                    .where(
+                        Concept.chapter_id == ch.id,
+                        Concept.is_active.is_(True),
+                        Concept.syllabus_status != "archived",
+                    )
+                    .order_by(Concept.order_index.asc())
+                ).all()
+            )
+            ch_core_concepts = [c for c in concepts if c.syllabus_status == "active"]
+            ch_mastered = 0
+            ch_taught = 0
+
+            taught_set = set(
+                db.scalars(
+                    select(ConceptTeachingProgress.concept_id).where(
+                        ConceptTeachingProgress.class_id == subj.class_id,
+                        ConceptTeachingProgress.is_completed.is_(True),
+                    )
+                ).all()
+            )
+
+            for c in concepts:
+                breakdown = _build_concept_breakdown(db, student.id, c, ch, subj, calculator)
+                concept_breakdowns.append(breakdown)
+                subj_attempted += breakdown.attempted_count
+                subj_correct += breakdown.correct_count
+                if c.syllabus_status == "active":
+                    if breakdown.mastery_status == "strong":
+                        ch_mastered += 1
+                    if c.id in taught_set:
+                        ch_taught += 1
+
+            total_core = len(ch_core_concepts)
+            subj_core_total += total_core
+            subj_mastered += ch_mastered
+            chapter_prog_out.append(
+                ChapterProgressOut(
+                    chapter_id=ch.id,
+                    chapter_title=ch.title,
+                    subject_name=subj.name,
+                    total_core_concepts=total_core,
+                    mastered_concepts=ch_mastered,
+                    student_mastery_pct=round((ch_mastered / total_core) * 100.0, 2) if total_core else 0.0,
+                    teaching_completed_concepts=ch_taught,
+                    teaching_completion_pct=round((ch_taught / total_core) * 100.0, 2) if total_core else 0.0,
+                )
+            )
+
+        subject_perf_out.append(
+            SubjectPerformanceOut(
+                subject_id=subj.id,
+                subject_name=subj.name,
+                attempted_questions=subj_attempted,
+                accuracy_pct=round((subj_correct / subj_attempted) * 100.0, 2) if subj_attempted else None,
+                mastered_concepts=subj_mastered,
+                total_core_concepts=subj_core_total,
+            )
+        )
+
+    # Overall & practice accuracy (strictly evaluated answers only)
+    total_attempted = sum(cb.attempted_count for cb in concept_breakdowns)
+    total_correct = sum(cb.correct_count for cb in concept_breakdowns)
+    overall_acc = round((total_correct / total_attempted) * 100.0, 2) if total_attempted else None
+
+    practice_rows = db.execute(
+        select(StudentAnswer.is_correct)
+        .join(TestAttempt, StudentAnswer.attempt_id == TestAttempt.id)
+        .where(
+            StudentAnswer.student_id == student.id,
+            TestAttempt.attempt_mode == "practice",
+            StudentAnswer.is_correct.is_not(None),
+        )
+    ).all()
+    practice_acc = (
+        round((sum(1 for (c,) in practice_rows if c) / len(practice_rows)) * 100.0, 2)
+        if practice_rows
+        else None
+    )
+
+    sufficient = [cb for cb in concept_breakdowns if cb.is_sufficient_data]
+    consistency_avg = (
+        round(sum(cb.consistency_pct for cb in sufficient) / len(sufficient), 2)
+        if sufficient
+        else None
+    )
+
+    attempts = db.execute(
+        select(TestAttempt, Test.title)
+        .outerjoin(Test, TestAttempt.test_id == Test.id)
+        .where(
+            TestAttempt.student_id == student.id,
+            TestAttempt.attempt_mode == "weekly_test",
+            TestAttempt.status != "in_progress",
+        )
+        .order_by(TestAttempt.submitted_at.desc())
+        .limit(10)
+    ).all()
+    test_history = [
+        TestHistoryItemOut(
+            attempt_id=att.id,
+            title=t_title or "Weekly Assessment",
+            attempt_mode=att.attempt_mode,
+            total_score=float(att.total_score),
+            max_score=float(att.max_score),
+            accuracy_pct=float(att.accuracy_pct),
+            status=att.status,
+            submitted_at=att.submitted_at,
+        )
+        for att, t_title in attempts
+    ]
+
+    rev_rows = db.execute(
+        select(RevisionSchedule, Concept.title)
+        .join(Concept, RevisionSchedule.concept_id == Concept.id)
+        .where(RevisionSchedule.student_id == student.id, RevisionSchedule.status == "pending")
+        .order_by(RevisionSchedule.scheduled_for.asc())
+    ).all()
+    pending_revisions = [
+        RevisionScheduleItemOut(
+            id=rev.id,
+            concept_id=rev.concept_id,
+            concept_title=c_title,
+            source_type=rev.source_type,
+            scheduled_for=rev.scheduled_for,
+            priority=rev.priority,
+            status=rev.status,
+            recommended_question_ids=[
+                uuid.UUID(str(x)) for x in (rev.recommended_question_ids or [])
+            ],
+        )
+        for rev, c_title in rev_rows
+    ]
+
+    trend_rows = db.execute(
+        select(TestAttempt, Test.title)
+        .outerjoin(Test, TestAttempt.test_id == Test.id)
+        .where(
+            TestAttempt.student_id == student.id,
+            TestAttempt.status == "evaluated",
+        )
+        .order_by(TestAttempt.submitted_at.asc())
+        .limit(20)
+    ).all()
+    attempt_trend = [
+        AttemptTrendPointOut(
+            label=t_title or ("Practice" if att.attempt_mode == "practice" else "Test"),
+            accuracy_pct=float(att.accuracy_pct),
+            attempt_mode=att.attempt_mode,
+            recorded_at=att.submitted_at or att.started_at,
+        )
+        for att, t_title in trend_rows
+    ]
+
+    return StudentProgressOut(
+        student_id=student.id,
+        student_name=user.full_name if user else "Student",
+        overall_accuracy_pct=overall_acc,
+        practice_accuracy_pct=practice_acc,
+        learning_consistency_pct=consistency_avg,
+        total_questions_attempted=total_attempted,
+        min_attempts_required=settings.min_attempts_for_classification,
+        subject_performance=subject_perf_out,
+        chapter_progress=chapter_prog_out,
+        concept_mastery=concept_breakdowns,
+        test_history=test_history,
+        attempt_trend=attempt_trend,
+        pending_revisions=pending_revisions,
+    )
+
+
+def get_student_weak_concepts(
+    db: Session, student_id: uuid.UUID, settings: Settings
+) -> WeakConceptsResponseOut:
+    progress = get_student_progress(db, student_id, settings)
+    recommender = RuleBasedQuestionRecommender()
+
+    weak_items: List[WeakConceptDetailOut] = []
+    insufficient_items: List[ConceptMasteryBreakdownOut] = []
+
+    for cb in progress.concept_mastery:
+        if not cb.is_sufficient_data:
+            if cb.attempted_count > 0:
+                insufficient_items.append(cb)
+            continue
+
+        if cb.mastery_status not in ("requires_attention", "needs_improvement"):
+            continue
+
+        records = _fetch_concept_attempt_records(db, student_id, cb.concept_id)
+        incorrect_rows = db.execute(
+            select(Question, StudentAnswer.answered_at)
+            .join(StudentAnswer, StudentAnswer.question_id == Question.id)
+            .where(
+                StudentAnswer.student_id == student_id,
+                Question.concept_id == cb.concept_id,
+                StudentAnswer.is_correct.is_(False),
+            )
+            .order_by(StudentAnswer.answered_at.desc())
+            .limit(5)
+        ).all()
+
+        seen_q = set()
+        incorrect_questions: List[IncorrectQuestionOut] = []
+        for q, ans_at in incorrect_rows:
+            if q.id in seen_q:
+                continue
+            seen_q.add(q.id)
+            incorrect_questions.append(
+                IncorrectQuestionOut(
+                    question_id=q.id,
+                    prompt=q.prompt,
+                    difficulty=q.difficulty,
+                    question_type=q.question_type,
+                    explanation=q.explanation,
+                    answered_at=ans_at,
+                )
+            )
+
+        candidates = list(
+            db.scalars(
+                select(Question).where(
+                    Question.concept_id == cb.concept_id,
+                    Question.is_active.is_(True),
+                    Question.question_type.in_(["mcq", "numerical"]),
+                )
+            ).all()
+        )
+        rec_ids = recommender.select_questions(
+            [{"id": q.id, "difficulty": q.difficulty, "question_type": q.question_type} for q in candidates],
+            records,
+            cb.mastery_status,
+            limit=4,
+        )
+        q_lookup = {q.id: q for q in candidates}
+        recommended = [
+            RecommendedQuestionOut(
+                id=q_lookup[qid].id,
+                concept_id=q_lookup[qid].concept_id,
+                prompt=q_lookup[qid].prompt,
+                difficulty=q_lookup[qid].difficulty,
+                question_type=q_lookup[qid].question_type,
+            )
+            for qid in rec_ids
+            if qid in q_lookup
+        ]
+
+        rev = db.scalar(
+            select(RevisionSchedule).where(
+                RevisionSchedule.student_id == student_id,
+                RevisionSchedule.concept_id == cb.concept_id,
+                RevisionSchedule.status == "pending",
+            )
+        )
+        suggestion = (
+            f"Review simple explanation and worked examples for {cb.concept_title}, then solve easier reinforcement questions."
+            if cb.mastery_status == "requires_attention"
+            else f"Revise quick notes and practice mixed medium variations for {cb.concept_title}."
+        )
+
+        weak_items.append(
+            WeakConceptDetailOut(
+                concept_id=cb.concept_id,
+                concept_title=cb.concept_title,
+                subject_name=cb.subject_name,
+                chapter_title=cb.chapter_title,
+                metrics=cb,
+                incorrect_questions=incorrect_questions,
+                recommended_questions=recommended,
+                revision_suggestion=suggestion,
+                scheduled_revision_date=rev.scheduled_for if rev else None,
+            )
+        )
+
+    return WeakConceptsResponseOut(
+        min_attempts_required=settings.min_attempts_for_classification,
+        weak_concepts=weak_items,
+        insufficient_data_concepts=insufficient_items,
+    )
+
+
+def complete_revision(db: Session, user: User, revision_id: uuid.UUID) -> RevisionScheduleItemOut:
+    student = db.scalar(select(StudentProfile).where(StudentProfile.user_id == user.id))
+    if student is None:
+        raise HTTPException(status_code=403, detail="Student profile not linked.")
+    rev = db.get(RevisionSchedule, revision_id)
+    if rev is None:
+        raise HTTPException(status_code=404, detail="Revision item not found.")
+    if rev.student_id != student.id:
+        raise HTTPException(status_code=403, detail="Cannot modify another student's revision schedule.")
+    rev.status = "completed"
+    db.commit()
+    db.refresh(rev)
+    c_title = db.scalar(select(Concept.title).where(Concept.id == rev.concept_id)) or ""
+    return RevisionScheduleItemOut(
+        id=rev.id,
+        concept_id=rev.concept_id,
+        concept_title=c_title,
+        source_type=rev.source_type,
+        scheduled_for=rev.scheduled_for,
+        priority=rev.priority,
+        status=rev.status,
+        recommended_question_ids=[uuid.UUID(str(x)) for x in (rev.recommended_question_ids or [])],
+    )
+
+
+def get_teacher_student_analytics(
+    db: Session, teacher_user: User, student_id: uuid.UUID, settings: Settings
+) -> TeacherStudentAnalyticsOut:
+    tp = db.scalar(select(TeacherProfile).where(TeacherProfile.user_id == teacher_user.id))
+    if tp is None:
+        raise HTTPException(status_code=403, detail="Teacher profile not linked.")
+    assigned = db.scalar(
+        select(TeacherStudentMapping).where(
+            TeacherStudentMapping.teacher_id == tp.id,
+            TeacherStudentMapping.student_id == student_id,
+            TeacherStudentMapping.is_active.is_(True),
+        )
+    )
+    if assigned is None:
+        raise HTTPException(status_code=403, detail="Student is not assigned to you.")
+
+    return TeacherStudentAnalyticsOut(
+        progress=get_student_progress(db, student_id, settings),
+        weak_concepts=get_student_weak_concepts(db, student_id, settings),
+    )
+
+
+def get_admin_analytics_overview(db: Session, settings: Settings) -> AdminAnalyticsOverviewOut:
+    concept_rows = db.execute(
+        select(Concept, Chapter.title, Subject.name)
+        .join(Chapter, Concept.chapter_id == Chapter.id)
+        .join(Subject, Chapter.subject_id == Subject.id)
+        .where(Concept.is_active.is_(True), Concept.syllabus_status != "archived")
+        .order_by(Subject.name.asc(), Chapter.chapter_number.asc(), Concept.order_index.asc())
+    ).all()
+
+    concept_analytics: List[AdminConceptAnalyticsOut] = []
+    for c, ch_title, subj_name in concept_rows:
+        perfs = list(
+            db.scalars(
+                select(ConceptPerformance).where(
+                    ConceptPerformance.concept_id == c.id,
+                    ConceptPerformance.attempted_count >= settings.min_attempts_for_classification,
+                )
+            ).all()
+        )
+        avg_acc = (
+            round(sum(float(p.accuracy_pct) for p in perfs) / len(perfs), 2) if perfs else None
+        )
+        struggling = sum(
+            1 for p in perfs if p.mastery_status in ("requires_attention", "needs_improvement")
+        )
+        concept_analytics.append(
+            AdminConceptAnalyticsOut(
+                concept_id=c.id,
+                concept_title=c.title,
+                chapter_title=ch_title,
+                subject_name=subj_name,
+                students_assessed=len(perfs),
+                avg_accuracy_pct=avg_acc,
+                students_struggling=struggling,
+            )
+        )
+
+    student_rows = db.execute(
+        select(StudentProfile, User.full_name, SchoolClass.name)
+        .join(User, StudentProfile.user_id == User.id)
+        .outerjoin(SchoolClass, StudentProfile.class_id == SchoolClass.id)
+        .where(User.is_active.is_(True))
+    ).all()
+
+    attention_list: List[AdminStudentAttentionOut] = []
+    for sp, s_name, c_name in student_rows:
+        weak_cnt = (
+            db.scalar(
+                select(func.count(ConceptPerformance.id)).where(
+                    ConceptPerformance.student_id == sp.id,
+                    ConceptPerformance.mastery_status.in_(["requires_attention", "needs_improvement"]),
+                )
+            )
+            or 0
+        )
+        if weak_cnt > 0:
+            avg_s_acc = db.scalar(
+                select(func.avg(ConceptPerformance.accuracy_pct)).where(
+                    ConceptPerformance.student_id == sp.id,
+                    ConceptPerformance.attempted_count > 0,
+                )
+            )
+            attention_list.append(
+                AdminStudentAttentionOut(
+                    student_id=sp.id,
+                    student_name=s_name,
+                    class_name=c_name,
+                    weak_concepts_count=weak_cnt,
+                    overall_accuracy_pct=round(float(avg_s_acc), 2) if avg_s_acc is not None else None,
+                )
+            )
+
+    attention_list.sort(key=lambda x: x.weak_concepts_count, reverse=True)
+    return AdminAnalyticsOverviewOut(
+        concept_analytics=concept_analytics,
+        students_requiring_attention=attention_list,
+    )

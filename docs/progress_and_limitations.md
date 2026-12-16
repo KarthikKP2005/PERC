@@ -14,13 +14,24 @@
 - Seeded CBSE Class 10 **Mathematics: Real Numbers** (*Euclid's Division Lemma* tagged `enrichment`) and **Science: Chemical Reactions and Equations**.
 
 ### Day 3 – Learning Module
-- **Structured Concept Content Model**: Enriched every concept in *Real Numbers* and *Chemical Reactions and Equations* with `simple_explanation`, `detailed_explanation`, step-by-step `examples` (`title`, `problem`, `steps`, `solution`, `concept_tag`), typed `formulas_definitions` (`kind`, `label`, `expression`, `notes`), and bulleted `quick_revision_notes` (`syllabus_seed_service.py` & `0002_cbse_class10_syllabus.sql`).
-- **Student Learning & Private Material APIs**:
-  - Added `GET /api/v1/student/chapters/{chapter_id}`, `GET /api/v1/student/concepts/{concept_id}` (with `previous_concept_id` / `next_concept_id` navigation), and `GET /api/v1/student/materials/{material_id}/access` in `student_academic.py`.
-  - Added `storage_service.py` for short-lived Supabase Storage signed URLs and `POST /api/v1/teacher/materials/upload` (multipart file upload restricted by subject assignment, allowed extension, and 10 MB limit).
-- **Admin & Mobile Student UI**:
-  - Upgraded `AcademicManagementPage.tsx` so Admins can edit `detailed_explanation`, `quick_revision_notes`, and material publish status without code changes.
-  - Built `LearnStackNavigator.tsx`, `StudentLearnScreen.tsx`, `ChapterOverviewScreen.tsx` (glimpse, learning objectives, concept roadmap, materials/PDFs), and `ConceptDetailScreen.tsx` (Learn / Examples / Formulas / Revision tabs + Previous/Next navigation).
+- Structured concept content (`simple_explanation`, `detailed_explanation`, step-by-step `examples`, typed `formulas_definitions`, `quick_revision_notes`), private Storage signed URLs, teacher PDF upload, and mobile `LearnStackNavigator`.
+
+### Day 4 – Practice and Assessments
+- Seeded 18 CBSE Class 10 questions (MCQ, numerical with tolerance, subjective) across `easy`/`medium`/`hard`, built Practice Arena + Weekly Timed Assessments (`assessment_service.py`), zero answer leakage before submission, and Mobile/Admin assessment UIs.
+
+### Day 5 – Performance Analytics Engine
+- Multi-factor Pandas/NumPy `RuleBasedMasteryCalculator`, `RuleBasedQuestionRecommender`, `intelligence/interfaces.py`, decoupled chapter progress, Student `ProgressStackNavigator`, and Admin `PerformancePage`.
+
+### Day 6 – Teacher & Parent Integration, Automation & Analytics Hardening
+- **Analytics Edge Cases & Trends**: Refined consistency calculation so upward improvement is not penalized; added chronological `attempt_trend` series to `StudentProgressOut`; verified zero attempts, 0% accuracy, pending subjective exclusion, sudden improvement vs decline, single-question fallback, and mastery upgrade auto-closing revisions.
+- **Automation & Notification Engine (`automation/`)**:
+  - `NotificationDispatcher` (`in_app`, `fcm` adapter, `whatsapp_sim` adapter).
+  - Automated `evaluate_teacher_interventions_for_student`, `generate_weekly_report_for_student`, and `run_exam_reminders_job`.
+- **Teacher, Parent & Admin APIs (`engagement_service.py`, `engagement.py`)**:
+  - Teacher attempt inspection & subjective grading UI, attendance logging, parent-visible feedback, and auditable intervention review (`approved_at` + logged `TeacherFeedback` + notifications).
+  - Strictly child-scoped Parent APIs (`/parent/children/{student_id}/progress`, `/attendance`, `/reports`) enforcing `student_parent_mapping` (`403` for unlinked parents).
+  - Admin Academic Calendar, weekly report generation, and exam reminder trigger.
+- **Frontend Completion**: Built Admin `ReportsPage.tsx`, Mobile `TeacherStudentsStackNavigator.tsx` (`TeacherStudentDetailScreen.tsx`), `TeacherAttendanceScreen.tsx`, subjective grading in `TeacherAssessmentsHubScreen.tsx`, and Parent `ParentProgressScreen.tsx`, `ParentAttendanceScreen.tsx`, and `ParentReportsScreen.tsx`.
 
 ---
 
@@ -34,11 +45,8 @@
 | **Academic Allocations** | Confirm students cannot access unenrolled subjects, draft chapters, or unauthorized records. |
 | **Learning Materials** | Verify private `learning-materials` Supabase Storage access is restricted to authorized users and signed URLs resolve cleanly. |
 
-### Remaining Build Schedule (Days 4–7)
-- **Day 4 – Practice & Assessments**: Question bank CRUD, MCQ/numerical/subjective practice arena, timed weekly tests, server-side auto-evaluation, `test_attempts`/`student_answers` persistence.
-- **Day 5 – Performance Analytics Engine**: Pandas/NumPy mastery calculator, `MIN_ATTEMPTS_FOR_CLASSIFICATION` guard, weak-concept detection, non-repeating targeted recommendations, progress charts.
-- **Day 6 – Teacher & Parent Integration + Automation**: Attendance recording, subjective grading, teacher intervention approval, parent weekly reports (in-app + WhatsApp simulation), FCM reminders.
-- **Day 7 – Integration, Verification & APK**: Live Supabase verification gate, full 15-step acceptance test across 4 live accounts, responsive Android check, and Android APK build.
+### Remaining Build Schedule (Day 7)
+- **Day 7 – Integration, Verification & APK**: Live Supabase verification gate, full 15-step acceptance test across 4 live accounts, responsive Android check, Settings/Platform config polish, and Android APK build.
 
 ---
 
@@ -46,9 +54,9 @@
 
 | Component | Command | Result | Scope & Notes |
 | :--- | :--- | :--- | :--- |
-| Backend Tests | `.\.venv\Scripts\pytest.exe -v` | **7 passed** (`4.21s`) | `test_day1_foundation.py` (3) + `test_day2_academic.py` (2) + `test_day3_learning.py` (2) on in-memory SQLite + test JWTs |
-| Admin Web | `npm run build` (`tsc -b && vite build`) | **Passed** (`14.56s`) | 1635 modules transformed, `dist/` built cleanly |
-| Mobile App | `npm run typecheck` & `npx expo export --platform android` | **Passed** | Zero TS errors; Android Metro bundled 2707 modules (`5.6 MB` `.hbc`) |
+| Backend Tests | `.\.venv\Scripts\pytest.exe -v` | **14 passed** (`13.20s`) | `test_day1` (3) + `test_day2` (2) + `test_day3` (2) + `test_day4` (2) + `test_day5` (3) + `test_day6_integration.py` (2, including full 4-role end-to-end journey & unlinked parent `403` isolation) |
+| Admin Web | `npm run build` (`tsc -b && vite build`) | **Passed** (`15.61s`) | 1637 modules transformed, `dist/` built cleanly |
+| Mobile App | `npm run typecheck` & `npx expo export --platform android` | **Passed** | Zero TS errors; Android Metro bundled 2721 modules (`5.7 MB` `.hbc`) |
 
 ---
 

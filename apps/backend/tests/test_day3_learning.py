@@ -42,6 +42,8 @@ def learning_env():
         return Settings(
             app_env="test",
             database_url="sqlite://",
+            supabase_url="",
+            supabase_service_role_key="",
             supabase_jwt_secret=TEST_JWT_SECRET,
             supabase_jwt_audience="authenticated",
         )
@@ -170,20 +172,34 @@ def test_structured_learning_content_and_navigation(learning_env):
         assert "expression" in c["formulas_definitions"][0]
         assert c["quick_revision_notes"]
 
-    # Unpublished materials must not leak to students
+    # Unpublished materials must not leak to students; default seeded material IS present
     mat_ids = [m["id"] for m in body["materials"]]
     assert pub_mat["id"] in mat_ids
     assert unpub_mat["id"] not in mat_ids
+    assert any("Core Study & Formula Sheet" in m["title"] for m in body["materials"])
 
     # Concept prev/next navigation
     c1_id = body["concepts"][0]["id"]
     c2_id = body["concepts"][1]["id"]
+    c3_id = body["concepts"][2]["id"]
     c1_detail = client.get(f"/api/v1/student/concepts/{c1_id}", headers=student_hdr).json()
     assert c1_detail["previous_concept_id"] is None
     assert c1_detail["next_concept_id"] == c2_id
 
     c2_detail = client.get(f"/api/v1/student/concepts/{c2_id}", headers=student_hdr).json()
     assert c2_detail["previous_concept_id"] == c1_id
+
+    # Archiving c2 hides it from student chapter view and skips it in prev/next navigation
+    client.patch(
+        f"/api/v1/admin/concepts/{c2_id}",
+        headers=admin_hdr,
+        json={"syllabus_status": "archived"},
+    )
+    assert client.get(f"/api/v1/student/concepts/{c2_id}", headers=student_hdr).status_code == 404
+    ch_after_archive = client.get(f"/api/v1/student/chapters/{math_ch['id']}", headers=student_hdr).json()
+    assert len(ch_after_archive["concepts"]) == 3
+    c1_after_archive = client.get(f"/api/v1/student/concepts/{c1_id}", headers=student_hdr).json()
+    assert c1_after_archive["next_concept_id"] == c3_id
 
     # Material access checks
     assert client.get(f"/api/v1/student/materials/{pub_mat['id']}/access", headers=student_hdr).status_code == 200

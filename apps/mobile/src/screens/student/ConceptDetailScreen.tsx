@@ -5,6 +5,7 @@ import {
   fetchStudentConceptDetail,
   type ConceptFormula,
   type StudentConceptDetail,
+  type StudentMaterialItem,
 } from '../../api/client';
 import { ErrorState, LoadingState, ScreenContainer } from '../../components/StateViews';
 import type { LearnStackParamList } from '../../navigation/LearnStackNavigator';
@@ -16,6 +17,7 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
   const { conceptId } = route.params;
   const [detail, setDetail] = useState<StudentConceptDetail | null>(null);
   const [activeTab, setActiveTab] = useState<StudyTab>('learn');
+  const [expandedMaterialId, setExpandedMaterialId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -49,6 +51,18 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
 
   const { concept, subject_name, chapter_number, chapter_title, previous_concept_id, next_concept_id, materials } =
     detail;
+
+  const handleOpenMaterial = async (m: StudentMaterialItem) => {
+    if (m.signed_url) {
+      await Linking.openURL(m.signed_url);
+      return;
+    }
+    if (m.material_type === 'video_link' && m.content_body?.startsWith('http')) {
+      await Linking.openURL(m.content_body);
+      return;
+    }
+    setExpandedMaterialId((prev) => (prev === m.id ? null : m.id));
+  };
 
   const tabs: { key: StudyTab; label: string }[] = [
     { key: 'learn', label: 'Learn' },
@@ -204,19 +218,48 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
           {materials.map((m) => (
             <Pressable
               key={m.id}
-              onPress={() => {
-                if (m.signed_url) void Linking.openURL(m.signed_url);
-              }}
-              className="mb-2 rounded-xl border border-slate-200 bg-white p-3"
+              onPress={() => void handleOpenMaterial(m)}
+              className="mb-2 rounded-xl border border-slate-200 bg-white p-3 active:opacity-80"
             >
-              <Text className="text-xs font-semibold text-slate-900">{m.title}</Text>
-              {m.content_body ? (
-                <Text className="mt-1 text-xs text-slate-600">{m.content_body}</Text>
+              <View className="flex-row items-center justify-between">
+                <Text className="flex-1 text-xs font-semibold text-slate-900">{m.title}</Text>
+                <Text className="text-[10px] font-semibold uppercase text-slate-500">
+                  {m.material_type}
+                </Text>
+              </View>
+              {m.storage_path && !m.signed_url ? (
+                <Text className="mt-1 text-[11px] text-amber-700">
+                  Private file ({m.storage_path}) — signed link activates when Supabase Storage is configured.
+                </Text>
+              ) : null}
+              {expandedMaterialId === m.id && m.content_body ? (
+                <Text className="mt-2 border-t border-slate-100 pt-2 text-xs text-slate-600">
+                  {m.content_body}
+                </Text>
               ) : null}
             </Pressable>
           ))}
         </View>
       ) : null}
+
+      <Pressable
+        onPress={() => {
+          const parentNav = navigation.getParent();
+          parentNav?.navigate('Practice', {
+            screen: 'PracticeSession',
+            params: {
+              conceptId: concept.id,
+              conceptTitle: concept.title,
+              difficulty: 'all',
+            },
+          });
+        }}
+        className="mt-2 items-center rounded-xl border border-brand-600 bg-brand-50 py-3 active:opacity-80"
+      >
+        <Text className="text-xs font-semibold text-brand-700">
+          Practice Questions for This Concept →
+        </Text>
+      </Pressable>
 
       {/* Concept Navigation Footer */}
       <View className="mt-4 flex-row justify-between gap-3">

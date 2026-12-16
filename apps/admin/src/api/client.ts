@@ -100,6 +100,27 @@ export interface LearningMaterial {
   created_at: string;
 }
 
+export interface QuestionOptionRecord {
+  id: string;
+  option_label: string;
+  option_text: string;
+  is_correct: boolean;
+  order_index: number;
+}
+
+export interface QuestionRecord {
+  id: string;
+  concept_id: string;
+  question_type: 'mcq' | 'numerical' | 'subjective';
+  difficulty: 'easy' | 'medium' | 'hard';
+  prompt: string;
+  correct_answer: Record<string, unknown>;
+  numeric_tolerance: number | null;
+  explanation: string;
+  marks: number;
+  options: QuestionOptionRecord[];
+}
+
 export interface StudentRecord {
   student_id: string;
   user_id: string;
@@ -197,6 +218,27 @@ export const initializeCbseClass10 = (classId: string) =>
     `/admin/syllabus/initialize-cbse-10/${classId}`,
     { method: 'POST' },
   );
+
+export const seedCbseQuestions = (classId: string) =>
+  apiRequest<{ class_id: string; questions_created: number }>(
+    `/admin/syllabus/initialize-cbse-10-questions/${classId}`,
+    { method: 'POST' },
+  );
+
+export const listQuestions = (chapterId?: string) =>
+  apiRequest<QuestionRecord[]>(chapterId ? `/admin/questions?chapter_id=${chapterId}` : '/admin/questions');
+
+export const createQuestion = (payload: {
+  concept_id: string;
+  question_type: 'mcq' | 'numerical' | 'subjective';
+  difficulty: 'easy' | 'medium' | 'hard';
+  prompt: string;
+  correct_answer: Record<string, unknown>;
+  numeric_tolerance?: number;
+  explanation: string;
+  marks: number;
+  options: { option_label: string; option_text: string; is_correct: boolean; order_index: number }[];
+}) => apiRequest<QuestionRecord>('/admin/questions', { method: 'POST', body: JSON.stringify(payload) });
 
 export const listSubjects = (classId?: string) =>
   apiRequest<Subject[]>(classId ? `/admin/subjects?class_id=${classId}` : '/admin/subjects');
@@ -316,4 +358,72 @@ export const mapStudentSubject = (payload: {
   apiRequest<StudentSubjectMapping>('/admin/allocations/student-subject', {
     method: 'POST',
     body: JSON.stringify(payload),
+  });
+
+export interface AdminConceptAnalytics {
+  concept_id: string;
+  concept_title: string;
+  chapter_title: string;
+  subject_name: string;
+  students_assessed: number;
+  avg_accuracy_pct: number | null;
+  students_struggling: number;
+}
+
+export interface AdminStudentAttention {
+  student_id: string;
+  student_name: string;
+  class_name: string | null;
+  weak_concepts_count: number;
+  overall_accuracy_pct: number | null;
+}
+
+export interface AdminAnalyticsOverview {
+  concept_analytics: AdminConceptAnalytics[];
+  students_requiring_attention: AdminStudentAttention[];
+}
+
+export const fetchAdminAnalyticsOverview = () =>
+  apiRequest<AdminAnalyticsOverview>('/admin/analytics/overview');
+
+export interface CalendarEvent {
+  id: string;
+  class_id: string;
+  subject_id: string | null;
+  event_type: 'exam' | 'holiday' | 'milestone';
+  title: string;
+  description: string | null;
+  event_date: string;
+}
+
+export interface WeeklyReportRecord {
+  id: string;
+  student_id: string;
+  student_name: string | null;
+  week_start: string;
+  week_end: string;
+  attendance_pct: number;
+  avg_test_score: number;
+  practice_accuracy_pct: number;
+  whatsapp_sim_status: string;
+  summary_json: Record<string, unknown>;
+  generated_at: string;
+}
+
+export const listCalendarEvents = (classId?: string) =>
+  apiRequest<CalendarEvent[]>(classId ? `/admin/calendar?class_id=${classId}` : '/admin/calendar');
+export const createCalendarEvent = (payload: {
+  class_id: string;
+  subject_id?: string | null;
+  event_type: 'exam' | 'holiday' | 'milestone';
+  title: string;
+  event_date: string;
+}) => apiRequest<CalendarEvent>('/admin/calendar', { method: 'POST', body: JSON.stringify(payload) });
+
+export const listWeeklyReports = () => apiRequest<WeeklyReportRecord[]>('/admin/reports');
+export const generateWeeklyReports = () =>
+  apiRequest<WeeklyReportRecord[]>('/admin/reports/generate-weekly', { method: 'POST' });
+export const triggerExamReminders = () =>
+  apiRequest<{ reminders_dispatched: number }>('/admin/automation/exam-reminders?days_ahead=7', {
+    method: 'POST',
   });

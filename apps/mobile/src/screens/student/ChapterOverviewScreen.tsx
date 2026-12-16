@@ -17,6 +17,7 @@ export function ChapterOverviewScreen({ route, navigation }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [expandedMaterialId, setExpandedMaterialId] = useState<string | null>(null);
+  const [showChapterRevision, setShowChapterRevision] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -77,6 +78,38 @@ export function ChapterOverviewScreen({ route, navigation }: Props) {
               <Text className="flex-1 text-xs leading-5 text-slate-700">{obj}</Text>
             </View>
           ))}
+        </View>
+      ) : null}
+
+      {concepts.some((c) => c.quick_revision_notes.trim().length > 0) ? (
+        <View className="mb-4 rounded-2xl border border-amber-200 bg-amber-50 p-4">
+          <Pressable
+            onPress={() => setShowChapterRevision((prev) => !prev)}
+            className="flex-row items-center justify-between"
+          >
+            <Text className="text-sm font-bold text-amber-900">
+              Chapter Quick Revision Notes
+            </Text>
+            <Text className="text-xs font-semibold text-amber-800">
+              {showChapterRevision ? 'Hide' : 'Show'}
+            </Text>
+          </Pressable>
+          {showChapterRevision ? (
+            <View className="mt-3 border-t border-amber-200/70 pt-3">
+              {concepts
+                .filter((c) => c.quick_revision_notes.trim().length > 0)
+                .map((c) => (
+                  <View key={c.id} className="mb-2.5">
+                    <Text className="text-xs font-bold text-slate-900">
+                      {c.order_index}. {c.title}
+                    </Text>
+                    <Text className="mt-0.5 text-xs leading-5 text-slate-700">
+                      {c.quick_revision_notes}
+                    </Text>
+                  </View>
+                ))}
+            </View>
+          ) : null}
         </View>
       ) : null}
 

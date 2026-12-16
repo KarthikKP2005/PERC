@@ -6,6 +6,8 @@ import { DashboardPage } from './pages/DashboardPage';
 import { LoginPage } from './pages/LoginPage';
 import { PlaceholderSectionPage } from './pages/PlaceholderSectionPage';
 import { AcademicManagementPage } from './pages/AcademicManagementPage';
+import { PerformancePage } from './pages/PerformancePage';
+import { ReportsPage } from './pages/ReportsPage';
 import { StudentsPage } from './pages/StudentsPage';
 import { TeachersPage } from './pages/TeachersPage';
 
@@ -31,26 +33,8 @@ function ProtectedRoutes() {
         <Route path="/students" element={<StudentsPage />} />
         <Route path="/teachers" element={<TeachersPage />} />
         <Route path="/academic" element={<AcademicManagementPage />} />
-        <Route
-          path="/performance"
-          element={
-            <PlaceholderSectionPage
-              title="Performance Analytics"
-              scheduledDay="Day 5"
-              description="Inspect concept-level accuracy, weak-concept trends, and students requiring attention."
-            />
-          }
-        />
-        <Route
-          path="/reports"
-          element={
-            <PlaceholderSectionPage
-              title="Reports & Attendance"
-              scheduledDay="Day 6"
-              description="Review weekly parent progress summaries, attendance logs, and assessment reports."
-            />
-          }
-        />
+        <Route path="/performance" element={<PerformancePage />} />
+        <Route path="/reports" element={<ReportsPage />} />
         <Route
           path="/settings"
           element={

@@ -1,8 +1,9 @@
 import uuid
+from typing import Optional
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Chapter, Concept, SchoolClass, Subject
+from app.models import Chapter, Concept, LearningMaterial, SchoolClass, Subject
 from app.schemas.academic import SyllabusInitOut
 
 CBSE_CLASS_10_SYLLABUS = [
@@ -472,7 +473,11 @@ CBSE_CLASS_10_SYLLABUS = [
 ]
 
 
-def initialize_cbse_class10_syllabus(db: Session, class_id: uuid.UUID) -> SyllabusInitOut:
+def initialize_cbse_class10_syllabus(
+    db: Session,
+    class_id: uuid.UUID,
+    uploaded_by: Optional[uuid.UUID] = None,
+) -> SyllabusInitOut:
     """Idempotently seed CBSE Class 10 Mathematics and Science Chapter 1 & concepts."""
     school_class = db.get(SchoolClass, class_id)
     if school_class is None:
@@ -544,6 +549,29 @@ def initialize_cbse_class10_syllabus(db: Session, class_id: uuid.UUID) -> Syllab
                     )
                 )
                 concepts_created += 1
+
+        if uploaded_by is not None:
+            default_mat_title = f"{item['chapter_title']} — Core Study & Formula Sheet"
+            existing_mat = db.scalar(
+                select(LearningMaterial).where(
+                    LearningMaterial.chapter_id == chapter.id,
+                    LearningMaterial.title == default_mat_title,
+                )
+            )
+            if existing_mat is None:
+                db.add(
+                    LearningMaterial(
+                        chapter_id=chapter.id,
+                        uploaded_by=uploaded_by,
+                        title=default_mat_title,
+                        material_type="note",
+                        content_body=(
+                            f"Chapter Summary ({item['subject_name']}): {item['glimpse']}\n"
+                            + "\n".join(f"- {obj}" for obj in item["learning_objectives"])
+                        ),
+                        is_published=True,
+                    )
+                )
 
     db.commit()
     return SyllabusInitOut(
