@@ -25,7 +25,7 @@ export function TeachersPage() {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [employeeCode, setEmployeeCode] = useState('');
-  const [expertise, setExpertise] = useState('Mathematics, Science');
+  const [expertise, setExpertise] = useState('');
 
   const [allocTeacherId, setAllocTeacherId] = useState('');
   const [allocStudentId, setAllocStudentId] = useState('');
@@ -45,9 +45,17 @@ export function TeachersPage() {
       setStudents(sList);
       setSubjects(subjList);
       setAllocations(aList);
-      if (!allocTeacherId && tList[0]) setAllocTeacherId(tList[0].teacher_id);
-      if (!allocStudentId && sList[0]) setAllocStudentId(sList[0].student_id);
-      if (!allocSubjectId && subjList[0]) setAllocSubjectId(subjList[0].id);
+      const nextTeacherId = allocTeacherId || tList[0]?.teacher_id || '';
+      const nextStudentId = allocStudentId || sList[0]?.student_id || '';
+      const selectedStudent = sList.find((s) => s.student_id === nextStudentId);
+      const eligibleSubjs = selectedStudent?.class_id
+        ? subjList.filter((sub) => sub.class_id === selectedStudent.class_id)
+        : subjList;
+      if (!allocTeacherId && nextTeacherId) setAllocTeacherId(nextTeacherId);
+      if (!allocStudentId && nextStudentId) setAllocStudentId(nextStudentId);
+      if (!allocSubjectId || !eligibleSubjs.some((sub) => sub.id === allocSubjectId)) {
+        setAllocSubjectId(eligibleSubjs[0]?.id ?? '');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load teachers.');
     } finally {
@@ -150,7 +158,7 @@ export function TeachersPage() {
             <input
               value={expertise}
               onChange={(e) => setExpertise(e.target.value)}
-              placeholder="Expertise (comma-separated)"
+              placeholder="Expertise (e.g., Mathematics, Science, English)"
               className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
           </div>
@@ -180,7 +188,17 @@ export function TeachersPage() {
           </select>
           <select
             value={allocStudentId}
-            onChange={(e) => setAllocStudentId(e.target.value)}
+            onChange={(e) => {
+              const nextStuId = e.target.value;
+              setAllocStudentId(nextStuId);
+              const stu = students.find((s) => s.student_id === nextStuId);
+              const eligible = stu?.class_id
+                ? subjects.filter((sub) => sub.class_id === stu.class_id)
+                : subjects;
+              if (!eligible.some((sub) => sub.id === allocSubjectId)) {
+                setAllocSubjectId(eligible[0]?.id ?? '');
+              }
+            }}
             className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
           >
             {students.map((s) => (
@@ -194,11 +212,20 @@ export function TeachersPage() {
             onChange={(e) => setAllocSubjectId(e.target.value)}
             className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
           >
-            {subjects.map((sub) => (
-              <option key={sub.id} value={sub.id}>
-                {sub.name} ({sub.code})
-              </option>
-            ))}
+            {(() => {
+              const stu = students.find((s) => s.student_id === allocStudentId);
+              const eligible = stu?.class_id
+                ? subjects.filter((sub) => sub.class_id === stu.class_id)
+                : subjects;
+              if (eligible.length === 0) {
+                return <option value="">No subjects in selected student's class</option>;
+              }
+              return eligible.map((sub) => (
+                <option key={sub.id} value={sub.id}>
+                  {sub.name} ({sub.code})
+                </option>
+              ));
+            })()}
           </select>
           <button
             type="submit"

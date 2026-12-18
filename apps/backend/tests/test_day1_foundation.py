@@ -53,6 +53,7 @@ def client_and_users():
 
     def override_settings():
         return Settings(
+            _env_file=None,
             app_env="test",
             database_url="sqlite://",
             supabase_jwt_secret=TEST_JWT_SECRET,

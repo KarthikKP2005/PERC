@@ -4,6 +4,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.orm import Session
 
+from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.core.security import require_roles
 from app.models import User
@@ -143,8 +144,13 @@ def list_students(_: User = admin_guard, db: Session = Depends(get_db)):
 
 
 @router.post("/students", response_model=StudentOut, status_code=status.HTTP_201_CREATED)
-def create_student(payload: StudentCreate, _: User = admin_guard, db: Session = Depends(get_db)):
-    return academic_service.create_student(db, payload)
+def create_student(
+    payload: StudentCreate,
+    _: User = admin_guard,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    return academic_service.create_student(db, payload, settings=settings)
 
 
 @router.patch("/students/{student_id}", response_model=StudentOut)
@@ -163,8 +169,13 @@ def list_teachers(_: User = admin_guard, db: Session = Depends(get_db)):
 
 
 @router.post("/teachers", response_model=TeacherOut, status_code=status.HTTP_201_CREATED)
-def create_teacher(payload: TeacherCreate, _: User = admin_guard, db: Session = Depends(get_db)):
-    return academic_service.create_teacher(db, payload)
+def create_teacher(
+    payload: TeacherCreate,
+    _: User = admin_guard,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    return academic_service.create_teacher(db, payload, settings=settings)
 
 
 @router.get("/allocations/teacher-student", response_model=List[TeacherStudentAllocationOut])

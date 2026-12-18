@@ -1,5 +1,5 @@
-import { useNavigation } from '@react-navigation/native';
-import { useCallback, useEffect, useState } from 'react';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import { useCallback, useRef, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { fetchStudentWeakConcepts, type WeakConceptsResponse } from '../../api/client';
 import { EmptyState, ErrorState, LoadingState, ScreenContainer } from '../../components/StateViews';
@@ -9,12 +9,14 @@ export function WeakConceptsScreen() {
   const [data, setData] = useState<WeakConceptsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const hasLoadedRef = useRef(false);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!hasLoadedRef.current) setLoading(true);
     setError(null);
     try {
       setData(await fetchStudentWeakConcepts());
+      hasLoadedRef.current = true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load weak concepts.');
     } finally {
@@ -22,9 +24,11 @@ export function WeakConceptsScreen() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load]),
+  );
 
   if (loading) return <LoadingState message="Analyzing weak concepts..." />;
   if (error) {

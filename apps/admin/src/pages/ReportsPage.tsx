@@ -140,7 +140,10 @@ export function ReportsPage() {
         <form onSubmit={(e) => void handleAddExam(e)} className="grid gap-2 sm:grid-cols-4">
           <select
             value={classId}
-            onChange={(e) => setClassId(e.target.value)}
+            onChange={(e) => {
+              setClassId(e.target.value);
+              setSubjectId('');
+            }}
             className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
           >
             {classes.map((c) => (

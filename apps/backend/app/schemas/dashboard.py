@@ -18,14 +18,25 @@ class UpcomingExamSummary(BaseModel):
     subject_name: Optional[str] = None
 
 
+class AdminSubjectSummaryOut(BaseModel):
+    subject_id: uuid.UUID
+    name: str
+    code: str
+    class_name: Optional[str] = None
+    chapters_count: int = 0
+    enrolled_students_count: int = 0
+
+
 class AdminOverviewOut(BaseModel):
     total_students: int
     total_teachers: int
     active_batches: int
+    active_subjects_count: int = 0
     attendance_pct: Optional[float] = None
     overall_performance_pct: Optional[float] = None
     interventions_pending: int
     upcoming_examinations: List[UpcomingExamSummary]
+    subject_summaries: List[AdminSubjectSummaryOut] = []
 
 
 class TeacherOverviewOut(BaseModel):

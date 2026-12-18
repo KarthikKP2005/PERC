@@ -6,6 +6,7 @@ import {
   createMaterial,
   createQuestion,
   createSubject,
+  generateAIQuestions,
   initializeCbseClass10,
   listChapters,
   listClasses,
@@ -75,68 +76,88 @@ export function AcademicManagementPage() {
   const [qOptC, setQOptC] = useState('');
   const [qOptD, setQOptD] = useState('');
   const [qCorrectOpt, setQCorrectOpt] = useState<'A' | 'B' | 'C' | 'D'>('A');
+  const [aiQType, setAiQType] = useState<'mcq' | 'numerical' | 'subjective'>('mcq');
+  const [aiQDiff, setAiQDiff] = useState<'easy' | 'medium' | 'hard'>('medium');
+  const [aiQCount, setAiQCount] = useState('3');
+  const [aiGenerating, setAiGenerating] = useState(false);
 
-  const loadHierarchy = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const clsList = await listClasses();
-      setClasses(clsList);
-      const activeClassId = selectedClassId || clsList[0]?.id || '';
-      setSelectedClassId(activeClassId);
+  const loadHierarchy = useCallback(
+    async (override?: { classId?: string; subjectId?: string; chapterId?: string }) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const clsList = await listClasses();
+        setClasses(clsList);
+        const requestedClassId = override?.classId ?? selectedClassId;
+        const activeClassId = clsList.some((c) => c.id === requestedClassId)
+          ? requestedClassId
+          : clsList[0]?.id || '';
+        setSelectedClassId(activeClassId);
 
-      if (activeClassId) {
-        const subjList = await listSubjects(activeClassId);
-        setSubjects(subjList);
-        const activeSubjId = subjList.some((s) => s.id === selectedSubjectId)
-          ? selectedSubjectId
-          : subjList[0]?.id || '';
-        setSelectedSubjectId(activeSubjId);
+        if (activeClassId) {
+          const subjList = await listSubjects(activeClassId);
+          setSubjects(subjList);
+          const requestedSubjId =
+            override?.subjectId !== undefined ? override.subjectId : selectedSubjectId;
+          const activeSubjId = subjList.some((s) => s.id === requestedSubjId)
+            ? requestedSubjId
+            : subjList[0]?.id || '';
+          setSelectedSubjectId(activeSubjId);
 
-        if (activeSubjId) {
-          const chList = await listChapters(activeSubjId);
-          setChapters(chList);
-          const activeChId = chList.some((c) => c.id === selectedChapterId)
-            ? selectedChapterId
-            : chList[0]?.id || '';
-          setSelectedChapterId(activeChId);
+          if (activeSubjId) {
+            const chList = await listChapters(activeSubjId);
+            setChapters(chList);
+            const requestedChId =
+              override?.chapterId !== undefined ? override.chapterId : selectedChapterId;
+            const activeChId = chList.some((c) => c.id === requestedChId)
+              ? requestedChId
+              : chList[0]?.id || '';
+            setSelectedChapterId(activeChId);
 
-          if (activeChId) {
-            const [cList, mList, qList] = await Promise.all([
-              listConcepts(activeChId),
-              listMaterials(activeChId),
-              listQuestions(activeChId),
-            ]);
-            setConcepts(cList);
-            setMaterials(mList);
-            setQuestions(qList);
-            if (!qConceptId && cList[0]) {
-              setQConceptId(cList[0].id);
+            if (activeChId) {
+              const [cList, mList, qList] = await Promise.all([
+                listConcepts(activeChId),
+                listMaterials(activeChId),
+                listQuestions(activeChId),
+              ]);
+              setConcepts(cList);
+              setMaterials(mList);
+              setQuestions(qList);
+              setQConceptId((prev) =>
+                cList.some((c) => c.id === prev) ? prev : cList[0]?.id || '',
+              );
+            } else {
+              setConcepts([]);
+              setMaterials([]);
+              setQuestions([]);
+              setQConceptId('');
             }
           } else {
+            setChapters([]);
+            setSelectedChapterId('');
             setConcepts([]);
             setMaterials([]);
             setQuestions([]);
+            setQConceptId('');
           }
         } else {
+          setSubjects([]);
+          setSelectedSubjectId('');
           setChapters([]);
+          setSelectedChapterId('');
           setConcepts([]);
           setMaterials([]);
           setQuestions([]);
+          setQConceptId('');
         }
-      } else {
-        setSubjects([]);
-        setChapters([]);
-        setConcepts([]);
-        setMaterials([]);
-        setQuestions([]);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to load academic structure.');
+      } finally {
+        setLoading(false);
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load academic structure.');
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedClassId, selectedSubjectId, selectedChapterId]);
+    },
+    [selectedClassId, selectedSubjectId, selectedChapterId],
+  );
 
   useEffect(() => {
     void loadHierarchy();
@@ -156,8 +177,11 @@ export function AcademicManagementPage() {
         academic_year: academicYear.trim(),
       });
       setSelectedClassId(created.id);
+      setSelectedSubjectId('');
+      setSelectedChapterId('');
+      setQConceptId('');
       setNotice(`Created ${created.name} (${created.academic_year}).`);
-      await loadHierarchy();
+      await loadHierarchy({ classId: created.id, subjectId: '', chapterId: '' });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to create class.');
     }
@@ -186,6 +210,35 @@ export function AcademicManagementPage() {
       await loadHierarchy();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to seed question bank.');
+    }
+  };
+
+  const handleGenerateAIQuestions = async () => {
+    const targetConcept = qConceptId || concepts[0]?.id;
+    if (!targetConcept) {
+      setError('Select a chapter with at least one concept before generating AI questions.');
+      return;
+    }
+    const parsedCount = Math.min(10, Math.max(1, Number(aiQCount) || 3));
+    setAiGenerating(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await generateAIQuestions({
+        concept_id: targetConcept,
+        question_type: aiQType,
+        difficulty: aiQDiff,
+        count: parsedCount,
+        save_to_bank: true,
+      });
+      setNotice(
+        `AI generated & saved ${res.questions_saved} ${aiQType.toUpperCase()} question(s) using ${res.model} with options & short solutions.`,
+      );
+      await loadHierarchy();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to generate questions with AI.');
+    } finally {
+      setAiGenerating(false);
     }
   };
 
@@ -266,7 +319,10 @@ export function AcademicManagementPage() {
       setSubjectName('');
       setSubjectCode('');
       setSelectedSubjectId(created.id);
-      await loadHierarchy();
+      setSelectedChapterId('');
+      setQConceptId('');
+      setNotice(`Created subject ${created.name} (${created.code}).`);
+      await loadHierarchy({ classId: selectedClassId, subjectId: created.id, chapterId: '' });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to create subject.');
     }
@@ -290,7 +346,12 @@ export function AcademicManagementPage() {
       setChapterTitle('');
       setChapterGlimpse('');
       setSelectedChapterId(created.id);
-      await loadHierarchy();
+      setQConceptId('');
+      await loadHierarchy({
+        classId: selectedClassId,
+        subjectId: selectedSubjectId,
+        chapterId: created.id,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to create chapter.');
     }
@@ -393,7 +454,12 @@ export function AcademicManagementPage() {
             <label className="mb-1 block text-xs font-medium text-slate-600">Active Class</label>
             <select
               value={selectedClassId}
-              onChange={(e) => setSelectedClassId(e.target.value)}
+              onChange={(e) => {
+                setSelectedClassId(e.target.value);
+                setSelectedSubjectId('');
+                setSelectedChapterId('');
+                setQConceptId('');
+              }}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
             >
               {classes.length === 0 && <option value="">No classes yet</option>}
@@ -458,7 +524,11 @@ export function AcademicManagementPage() {
                 <li key={s.id}>
                   <button
                     type="button"
-                    onClick={() => setSelectedSubjectId(s.id)}
+                    onClick={() => {
+                      setSelectedSubjectId(s.id);
+                      setSelectedChapterId('');
+                      setQConceptId('');
+                    }}
                     className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-sm ${
                       selectedSubjectId === s.id
                         ? 'border-brand-600 bg-brand-50 font-semibold text-brand-700'
@@ -515,7 +585,10 @@ export function AcademicManagementPage() {
                 >
                   <button
                     type="button"
-                    onClick={() => setSelectedChapterId(ch.id)}
+                    onClick={() => {
+                      setSelectedChapterId(ch.id);
+                      setQConceptId('');
+                    }}
                     className="flex-1 text-left font-medium text-slate-800"
                   >
                     Ch {ch.chapter_number}: {ch.title}
@@ -523,7 +596,9 @@ export function AcademicManagementPage() {
                   <button
                     type="button"
                     onClick={() =>
-                      void updateChapter(ch.id, { is_published: !ch.is_published }).then(loadHierarchy)
+                      void updateChapter(ch.id, { is_published: !ch.is_published }).then(() =>
+                        loadHierarchy(),
+                      )
                     }
                     className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
                       ch.is_published
@@ -634,7 +709,7 @@ export function AcademicManagementPage() {
                         onChange={(e) =>
                           void updateConcept(c.id, {
                             syllabus_status: e.target.value as 'active' | 'enrichment' | 'archived',
-                          }).then(loadHierarchy)
+                          }).then(() => loadHierarchy())
                         }
                         className="rounded-md border border-slate-300 px-2 py-1 text-xs"
                       >
@@ -777,8 +852,8 @@ export function AcademicManagementPage() {
                       <button
                         type="button"
                         onClick={() =>
-                          void updateMaterial(m.id, { is_published: !m.is_published }).then(
-                            loadHierarchy,
+                          void updateMaterial(m.id, { is_published: !m.is_published }).then(() =>
+                            loadHierarchy(),
                           )
                         }
                         className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
@@ -804,6 +879,68 @@ export function AcademicManagementPage() {
         <h3 className="text-sm font-semibold text-slate-900">
           6. Question Bank ({questions.length} in Selected Chapter)
         </h3>
+
+        <div className="rounded-xl border border-brand-200 bg-brand-50/70 p-4 space-y-3">
+          <div>
+            <p className="text-xs font-bold uppercase text-brand-700">
+              AI Question Generator (Admin Only • Gemini)
+            </p>
+            <p className="text-xs text-slate-600">
+              Generates topic-grounded questions with options (for MCQ) and concise short solutions directly into the question bank.
+            </p>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-4">
+            <select
+              value={qConceptId || concepts[0]?.id || ''}
+              onChange={(e) => setQConceptId(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+            >
+              {concepts.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.order_index}. {c.title}
+                </option>
+              ))}
+            </select>
+            <select
+              value={aiQType}
+              onChange={(e) => setAiQType(e.target.value as 'mcq' | 'numerical' | 'subjective')}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+            >
+              <option value="mcq">MCQ (with Options + Short Solution)</option>
+              <option value="numerical">Numerical (with Short Solution)</option>
+              <option value="subjective">Subjective (with Short Solution)</option>
+            </select>
+            <select
+              value={aiQDiff}
+              onChange={(e) => setAiQDiff(e.target.value as 'easy' | 'medium' | 'hard')}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+            >
+              <option value="easy">Easy</option>
+              <option value="medium">Medium</option>
+              <option value="hard">Hard</option>
+            </select>
+            <div className="flex gap-2">
+              <input
+                type="number"
+                min={1}
+                max={10}
+                value={aiQCount}
+                onChange={(e) => setAiQCount(e.target.value)}
+                className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"
+                title="Question count"
+              />
+              <button
+                type="button"
+                disabled={aiGenerating || concepts.length === 0}
+                onClick={() => void handleGenerateAIQuestions()}
+                className="flex-1 rounded-lg bg-brand-600 px-3 py-2 text-xs font-semibold text-white hover:bg-brand-700 disabled:opacity-50"
+              >
+                {aiGenerating ? 'Generating...' : 'Generate with AI'}
+              </button>
+            </div>
+          </div>
+        </div>
+
         <form onSubmit={(e) => void handleCreateQuestion(e)} className="space-y-3">
           <div className="grid gap-2 sm:grid-cols-3">
             <select
@@ -917,7 +1054,29 @@ export function AcademicManagementPage() {
                     {q.question_type} • {q.difficulty}
                   </span>
                 </div>
-                {q.explanation && <p className="mt-1 text-xs text-slate-500">{q.explanation}</p>}
+                {q.options.length > 0 && (
+                  <div className="mt-2 grid gap-1.5 sm:grid-cols-2">
+                    {q.options.map((opt) => (
+                      <div
+                        key={opt.id}
+                        className={`rounded border px-2.5 py-1 text-xs ${
+                          opt.is_correct
+                            ? 'border-emerald-300 bg-emerald-50 font-semibold text-emerald-900'
+                            : 'border-slate-200 bg-slate-50 text-slate-700'
+                        }`}
+                      >
+                        {opt.option_label}. {opt.option_text}
+                        {opt.is_correct ? ' ✓' : ''}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {q.explanation && (
+                  <p className="mt-2 rounded bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700">
+                    <span className="font-semibold text-slate-900">Short Solution: </span>
+                    {q.explanation}
+                  </p>
+                )}
               </li>
             ))}
           </ul>

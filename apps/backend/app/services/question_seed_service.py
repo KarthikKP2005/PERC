@@ -283,45 +283,37 @@ CBSE_CLASS_10_QUESTIONS = [
 
 
 def seed_cbse_class10_questions(db: Session, class_id: uuid.UUID) -> QuestionSeedOut:
-    """Idempotently populate the prototype question bank for CBSE Class 10 Maths & Science."""
+    """Idempotently populate the prototype question bank with bulk lookups."""
+    concept_rows = db.execute(
+        select(Subject.code, Chapter.chapter_number, Concept.order_index, Concept.id)
+        .join(Chapter, Chapter.subject_id == Subject.id)
+        .join(Concept, Concept.chapter_id == Chapter.id)
+        .where(Subject.class_id == class_id)
+    ).all()
+    concept_map = {
+        (code, ch_num, order_idx): cid for code, ch_num, order_idx, cid in concept_rows
+    }
+    if not concept_map:
+        return QuestionSeedOut(class_id=class_id, questions_created=0)
+
+    existing_rows = db.execute(
+        select(Question.concept_id, Question.prompt).where(
+            Question.concept_id.in_(list(concept_map.values()))
+        )
+    ).all()
+    existing_set = {(cid, prompt) for cid, prompt in existing_rows}
+
     created = 0
     for q_data in CBSE_CLASS_10_QUESTIONS:
-        subject = db.scalar(
-            select(Subject).where(
-                Subject.class_id == class_id,
-                Subject.code == q_data["subject_code"],
-            )
-        )
-        if subject is None:
-            continue
-        chapter = db.scalar(
-            select(Chapter).where(
-                Chapter.subject_id == subject.id,
-                Chapter.chapter_number == q_data["chapter_number"],
-            )
-        )
-        if chapter is None:
-            continue
-        concept = db.scalar(
-            select(Concept).where(
-                Concept.chapter_id == chapter.id,
-                Concept.order_index == q_data["concept_order"],
-            )
-        )
-        if concept is None:
+        key = (q_data["subject_code"], q_data["chapter_number"], q_data["concept_order"])
+        concept_id = concept_map.get(key)
+        if concept_id is None or (concept_id, q_data["prompt"]) in existing_set:
             continue
 
-        existing = db.scalar(
-            select(Question).where(
-                Question.concept_id == concept.id,
-                Question.prompt == q_data["prompt"],
-            )
-        )
-        if existing is not None:
-            continue
-
+        q_id = uuid.uuid4()
         question = Question(
-            concept_id=concept.id,
+            id=q_id,
+            concept_id=concept_id,
             question_type=q_data["question_type"],
             difficulty=q_data["difficulty"],
             prompt=q_data["prompt"],
@@ -332,18 +324,17 @@ def seed_cbse_class10_questions(db: Session, class_id: uuid.UUID) -> QuestionSee
             is_active=True,
         )
         db.add(question)
-        db.flush()
-
         for idx, (label, text, is_corr) in enumerate(q_data.get("options", []), start=1):
             db.add(
                 QuestionOption(
-                    question_id=question.id,
+                    question_id=q_id,
                     option_label=label,
                     option_text=text,
                     is_correct=is_corr,
                     order_index=idx,
                 )
             )
+        existing_set.add((concept_id, q_data["prompt"]))
         created += 1
 
     db.commit()

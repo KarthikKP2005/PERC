@@ -3,7 +3,7 @@ from typing import List, Optional
 import uuid
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
 from app.analytics.service import get_student_progress
@@ -18,6 +18,8 @@ from app.models import (
     AcademicCalendar,
     Assignment,
     Attendance,
+    Chapter,
+    Concept,
     Notification,
     ParentProfile,
     Question,
@@ -25,6 +27,8 @@ from app.models import (
     StudentAnswer,
     StudentParentMapping,
     StudentProfile,
+    StudentSubjectMapping,
+    Subject,
     TeacherFeedback,
     TeacherIntervention,
     TeacherProfile,
@@ -32,6 +36,7 @@ from app.models import (
     Test,
     TestAttempt,
     TestQuestion,
+    TopicDoubt,
     User,
     WeeklyReport,
 )
@@ -47,6 +52,10 @@ from app.schemas.engagement import (
     TeacherAttemptDetailOut,
     TeacherFeedbackIn,
     TeacherFeedbackOut,
+    TeacherReminderIn,
+    TopicDoubtAnswerIn,
+    TopicDoubtCreateIn,
+    TopicDoubtOut,
     WeeklyReportOut,
 )
 
@@ -472,6 +481,8 @@ def get_parent_child_detail(
         pending_assignments=assignments,
         teacher_feedback=feedback_list,
         upcoming_examinations=exams,
+        subject_performance=progress.subject_performance,
+        chapter_progress=progress.chapter_progress,
     )
 
 
@@ -614,12 +625,332 @@ def trigger_exam_reminders(db: Session, settings: Settings, days_ahead: int = 7)
     return count
 
 
+DOUBT_EXPIRY_HOURS = 3
+
+
+def _prune_expired_doubts_and_notifications(db: Session) -> datetime:
+    """Remove doubts 3 hours after being replied or marked read, and read notifications >3h."""
+    cutoff = _utcnow() - timedelta(hours=DOUBT_EXPIRY_HOURS)
+    deleted_doubts = db.execute(
+        delete(TopicDoubt).where(
+            or_(
+                TopicDoubt.answered_at <= cutoff,
+                TopicDoubt.student_read_at <= cutoff,
+            )
+        )
+    )
+    deleted_notifs = db.execute(
+        delete(Notification).where(
+            Notification.is_read.is_(True),
+            Notification.updated_at <= cutoff,
+        )
+    )
+    if (deleted_doubts.rowcount or 0) > 0 or (deleted_notifs.rowcount or 0) > 0:
+        db.commit()
+    return cutoff
+
+
 def list_my_notifications(db: Session, user: User) -> List[Notification]:
+    cutoff = _prune_expired_doubts_and_notifications(db)
     return list(
         db.scalars(
             select(Notification)
-            .where(Notification.recipient_user_id == user.id)
+            .where(
+                Notification.recipient_user_id == user.id,
+                or_(
+                    Notification.is_read.is_(False),
+                    Notification.updated_at > cutoff,
+                ),
+            )
             .order_by(Notification.created_at.desc())
             .limit(30)
         ).all()
     )
+
+
+def mark_notification_read(db: Session, user: User, notification_id: uuid.UUID) -> Notification:
+    notif = db.get(Notification, notification_id)
+    if notif is None:
+        raise HTTPException(status_code=404, detail="Notification not found.")
+    if notif.recipient_user_id != user.id:
+        raise HTTPException(status_code=403, detail="Cannot update another user's notification.")
+    notif.is_read = True
+    db.commit()
+    db.refresh(notif)
+    return notif
+
+
+def send_teacher_reminder(
+    db: Session, user: User, payload: TeacherReminderIn, settings: Settings
+) -> Notification:
+    tp = _require_teacher(db, user)
+    _verify_teacher_assigned_student(db, tp.id, payload.student_id)
+    stu = db.get(StudentProfile, payload.student_id)
+    if stu is None:
+        raise HTTPException(status_code=404, detail="Student not found.")
+
+    dispatcher = NotificationDispatcher(settings)
+    meta = {"student_id": str(stu.id), "teacher_id": str(tp.id)}
+    if payload.concept_id is not None:
+        meta["concept_id"] = str(payload.concept_id)
+
+    notif = dispatcher.send_fcm_reminder(
+        db,
+        stu.user_id,
+        "teacher_reminder",
+        payload.title.strip(),
+        payload.message.strip(),
+        meta,
+    )
+    if payload.notify_parent:
+        parent_ids = list(
+            db.scalars(
+                select(StudentParentMapping.parent_id).where(StudentParentMapping.student_id == stu.id)
+            ).all()
+        )
+        for pid in parent_ids:
+            pp = db.get(ParentProfile, pid)
+            if pp:
+                dispatcher.send_fcm_reminder(
+                    db,
+                    pp.user_id,
+                    "parent_reminder",
+                    f"Reminder: {payload.title.strip()}",
+                    payload.message.strip(),
+                    meta,
+                )
+    db.commit()
+    db.refresh(notif)
+    return notif
+
+
+# ------------------------------------------------------------------------------
+# Topic Doubt Clearance (Student -> Teacher -> Admin)
+# ------------------------------------------------------------------------------
+def _serialize_doubts(db: Session, rows: List[TopicDoubt]) -> List[TopicDoubtOut]:
+    if not rows:
+        return []
+    student_ids = {r.student_id for r in rows}
+    subject_ids = {r.subject_id for r in rows}
+    chapter_ids = {r.chapter_id for r in rows}
+    concept_ids = {r.concept_id for r in rows}
+    teacher_ids = {r.answered_by_teacher_id for r in rows if r.answered_by_teacher_id is not None}
+
+    stu_names = dict(
+        db.execute(
+            select(StudentProfile.id, User.full_name)
+            .join(User, StudentProfile.user_id == User.id)
+            .where(StudentProfile.id.in_(student_ids))
+        ).all()
+    )
+    subj_names = dict(db.execute(select(Subject.id, Subject.name).where(Subject.id.in_(subject_ids))).all())
+    chap_names = dict(db.execute(select(Chapter.id, Chapter.title).where(Chapter.id.in_(chapter_ids))).all())
+    con_names = dict(db.execute(select(Concept.id, Concept.title).where(Concept.id.in_(concept_ids))).all())
+    tea_names = (
+        dict(
+            db.execute(
+                select(TeacherProfile.id, User.full_name)
+                .join(User, TeacherProfile.user_id == User.id)
+                .where(TeacherProfile.id.in_(teacher_ids))
+            ).all()
+        )
+        if teacher_ids
+        else {}
+    )
+
+    return [
+        TopicDoubtOut(
+            id=r.id,
+            student_id=r.student_id,
+            student_name=stu_names.get(r.student_id, "Student"),
+            subject_id=r.subject_id,
+            subject_name=subj_names.get(r.subject_id, ""),
+            chapter_id=r.chapter_id,
+            chapter_title=chap_names.get(r.chapter_id, ""),
+            concept_id=r.concept_id,
+            concept_title=con_names.get(r.concept_id, ""),
+            doubt_text=r.doubt_text,
+            status=r.status,  # type: ignore[arg-type]
+            teacher_answer=r.teacher_answer,
+            answered_by_teacher_id=r.answered_by_teacher_id,
+            answered_by_teacher_name=(
+                tea_names.get(r.answered_by_teacher_id) if r.answered_by_teacher_id else None
+            ),
+            answered_at=r.answered_at,
+            student_read_at=r.student_read_at,
+            created_at=r.created_at,
+        )
+        for r in rows
+    ]
+
+
+def create_student_doubt(
+    db: Session, user: User, payload: TopicDoubtCreateIn, settings: Settings
+) -> TopicDoubtOut:
+    student = db.scalar(select(StudentProfile).where(StudentProfile.user_id == user.id))
+    if student is None:
+        raise HTTPException(status_code=403, detail="Student profile not linked.")
+
+    concept = db.get(Concept, payload.concept_id)
+    if concept is None or not concept.is_active:
+        raise HTTPException(status_code=404, detail="Concept not found.")
+    chapter = db.get(Chapter, concept.chapter_id)
+    if chapter is None or not chapter.is_active or not chapter.is_published:
+        raise HTTPException(status_code=404, detail="Chapter is not published.")
+
+    enrolled = db.scalar(
+        select(StudentSubjectMapping.id).where(
+            StudentSubjectMapping.student_id == student.id,
+            StudentSubjectMapping.subject_id == chapter.subject_id,
+            StudentSubjectMapping.is_active.is_(True),
+        )
+    )
+    if enrolled is None:
+        raise HTTPException(status_code=403, detail="You are not enrolled in this subject.")
+
+    doubt = TopicDoubt(
+        student_id=student.id,
+        subject_id=chapter.subject_id,
+        chapter_id=chapter.id,
+        concept_id=concept.id,
+        doubt_text=payload.doubt_text.strip(),
+        status="open",
+    )
+    db.add(doubt)
+    db.flush()
+
+    teacher_user_ids = list(
+        db.scalars(
+            select(TeacherProfile.user_id)
+            .join(TeacherStudentMapping, TeacherStudentMapping.teacher_id == TeacherProfile.id)
+            .where(
+                TeacherStudentMapping.student_id == student.id,
+                TeacherStudentMapping.subject_id == chapter.subject_id,
+                TeacherStudentMapping.is_active.is_(True),
+            )
+        ).all()
+    )
+    dispatcher = NotificationDispatcher(settings)
+    for t_uid in set(teacher_user_ids):
+        dispatcher.send_in_app(
+            db,
+            t_uid,
+            "new_topic_doubt",
+            f"New Doubt on {concept.title}",
+            f"{user.full_name}: {doubt.doubt_text}",
+            {"doubt_id": str(doubt.id), "concept_id": str(concept.id), "student_id": str(student.id)},
+        )
+
+    db.commit()
+    db.refresh(doubt)
+    return _serialize_doubts(db, [doubt])[0]
+
+
+def list_student_doubts(
+    db: Session, user: User, concept_id: Optional[uuid.UUID] = None
+) -> List[TopicDoubtOut]:
+    student = db.scalar(select(StudentProfile).where(StudentProfile.user_id == user.id))
+    if student is None:
+        raise HTTPException(status_code=403, detail="Student profile not linked.")
+    cutoff = _prune_expired_doubts_and_notifications(db)
+    stmt = select(TopicDoubt).where(
+        TopicDoubt.student_id == student.id,
+        or_(TopicDoubt.answered_at.is_(None), TopicDoubt.answered_at > cutoff),
+        or_(TopicDoubt.student_read_at.is_(None), TopicDoubt.student_read_at > cutoff),
+    )
+    if concept_id is not None:
+        stmt = stmt.where(TopicDoubt.concept_id == concept_id)
+    rows = list(db.scalars(stmt.order_by(TopicDoubt.created_at.desc()).limit(50)).all())
+    return _serialize_doubts(db, rows)
+
+
+def mark_student_doubt_read(
+    db: Session, user: User, doubt_id: uuid.UUID
+) -> TopicDoubtOut:
+    student = db.scalar(select(StudentProfile).where(StudentProfile.user_id == user.id))
+    if student is None:
+        raise HTTPException(status_code=403, detail="Student profile not linked.")
+    doubt = db.get(TopicDoubt, doubt_id)
+    if doubt is None:
+        raise HTTPException(status_code=404, detail="Doubt not found.")
+    if doubt.student_id != student.id:
+        raise HTTPException(status_code=403, detail="Cannot update another student's doubt.")
+    if doubt.student_read_at is None:
+        doubt.student_read_at = _utcnow()
+        db.commit()
+        db.refresh(doubt)
+    return _serialize_doubts(db, [doubt])[0]
+
+
+def list_teacher_doubts(
+    db: Session, user: User, status_filter: Optional[str] = None
+) -> List[TopicDoubtOut]:
+    tp = _require_teacher(db, user)
+    assigned_students = set(
+        db.scalars(
+            select(TeacherStudentMapping.student_id).where(
+                TeacherStudentMapping.teacher_id == tp.id,
+                TeacherStudentMapping.is_active.is_(True),
+            )
+        ).all()
+    )
+    if not assigned_students:
+        return []
+    cutoff = _prune_expired_doubts_and_notifications(db)
+    stmt = select(TopicDoubt).where(
+        TopicDoubt.student_id.in_(assigned_students),
+        or_(TopicDoubt.answered_at.is_(None), TopicDoubt.answered_at > cutoff),
+        or_(TopicDoubt.student_read_at.is_(None), TopicDoubt.student_read_at > cutoff),
+    )
+    if status_filter in ("open", "answered"):
+        stmt = stmt.where(TopicDoubt.status == status_filter)
+    rows = list(db.scalars(stmt.order_by(TopicDoubt.status.desc(), TopicDoubt.created_at.desc()).limit(60)).all())
+    return _serialize_doubts(db, rows)
+
+
+def answer_teacher_doubt(
+    db: Session,
+    user: User,
+    doubt_id: uuid.UUID,
+    payload: TopicDoubtAnswerIn,
+    settings: Settings,
+) -> TopicDoubtOut:
+    tp = _require_teacher(db, user)
+    doubt = db.get(TopicDoubt, doubt_id)
+    if doubt is None:
+        raise HTTPException(status_code=404, detail="Doubt not found.")
+    _verify_teacher_assigned_student(db, tp.id, doubt.student_id)
+
+    doubt.teacher_answer = payload.answer_text.strip()
+    doubt.answered_by_teacher_id = tp.id
+    doubt.answered_at = _utcnow()
+    doubt.status = "answered"
+
+    stu = db.get(StudentProfile, doubt.student_id)
+    con = db.get(Concept, doubt.concept_id)
+    if stu is not None:
+        con_title = con.title if con else "your topic"
+        NotificationDispatcher(settings).send_in_app(
+            db,
+            stu.user_id,
+            "doubt_answered",
+            f"Doubt Answered: {con_title}",
+            f"{user.full_name} replied: {doubt.teacher_answer}",
+            {"doubt_id": str(doubt.id), "concept_id": str(doubt.concept_id)},
+        )
+
+    db.commit()
+    db.refresh(doubt)
+    return _serialize_doubts(db, [doubt])[0]
+
+
+def list_admin_doubts(db: Session, status_filter: Optional[str] = None) -> List[TopicDoubtOut]:
+    cutoff = _prune_expired_doubts_and_notifications(db)
+    stmt = select(TopicDoubt).where(
+        or_(TopicDoubt.answered_at.is_(None), TopicDoubt.answered_at > cutoff),
+        or_(TopicDoubt.student_read_at.is_(None), TopicDoubt.student_read_at > cutoff),
+    )
+    if status_filter in ("open", "answered"):
+        stmt = stmt.where(TopicDoubt.status == status_filter)
+    rows = list(db.scalars(stmt.order_by(TopicDoubt.status.desc(), TopicDoubt.created_at.desc()).limit(100)).all())
+    return _serialize_doubts(db, rows)

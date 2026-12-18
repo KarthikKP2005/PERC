@@ -7,7 +7,8 @@ from sqlalchemy import distinct, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
+from app.services.auth_provisioning import provision_supabase_auth_user
 from app.models import (
     Chapter,
     Concept,
@@ -263,13 +264,23 @@ def list_students(db: Session) -> List[StudentOut]:
     return results
 
 
-def create_student(db: Session, payload: StudentCreate) -> StudentOut:
+def create_student(
+    db: Session, payload: StudentCreate, settings: Optional[Settings] = None
+) -> StudentOut:
     school_class = _get_or_404(db, SchoolClass, payload.class_id, "Class")
     if db.scalar(select(User).where(User.email == payload.email.lower())):
         raise HTTPException(status_code=409, detail="A user with this email already exists.")
 
+    active_settings = settings or get_settings()
+    student_user_id = provision_supabase_auth_user(
+        email=payload.email,
+        full_name=payload.full_name,
+        role="student",
+        settings=active_settings,
+        explicit_auth_user_id=payload.auth_user_id,
+    )
     user = User(
-        id=payload.auth_user_id or uuid.uuid4(),
+        id=student_user_id,
         email=payload.email.lower(),
         full_name=payload.full_name,
         phone=payload.phone,
@@ -305,8 +316,14 @@ def create_student(db: Session, payload: StudentCreate) -> StudentOut:
     if payload.parent:
         parent_user = db.scalar(select(User).where(User.email == payload.parent.email.lower()))
         if parent_user is None:
+            parent_user_id = provision_supabase_auth_user(
+                email=payload.parent.email,
+                full_name=payload.parent.full_name,
+                role="parent",
+                settings=active_settings,
+            )
             parent_user = User(
-                id=uuid.uuid4(),
+                id=parent_user_id,
                 email=payload.parent.email.lower(),
                 full_name=payload.parent.full_name,
                 phone=payload.parent.phone,
@@ -400,11 +417,21 @@ def list_teachers(db: Session) -> List[TeacherOut]:
     return results
 
 
-def create_teacher(db: Session, payload: TeacherCreate) -> TeacherOut:
+def create_teacher(
+    db: Session, payload: TeacherCreate, settings: Optional[Settings] = None
+) -> TeacherOut:
     if db.scalar(select(User).where(User.email == payload.email.lower())):
         raise HTTPException(status_code=409, detail="A user with this email already exists.")
+    active_settings = settings or get_settings()
+    teacher_user_id = provision_supabase_auth_user(
+        email=payload.email,
+        full_name=payload.full_name,
+        role="teacher",
+        settings=active_settings,
+        explicit_auth_user_id=payload.auth_user_id,
+    )
     user = User(
-        id=payload.auth_user_id or uuid.uuid4(),
+        id=teacher_user_id,
         email=payload.email.lower(),
         full_name=payload.full_name,
         phone=payload.phone,
@@ -471,8 +498,13 @@ def list_teacher_student_allocations(db: Session) -> List[TeacherStudentAllocati
 
 def allocate_teacher_student(db: Session, payload: TeacherStudentAllocationCreate) -> TeacherStudentAllocationOut:
     _get_or_404(db, TeacherProfile, payload.teacher_id, "Teacher")
-    _get_or_404(db, StudentProfile, payload.student_id, "Student")
-    _get_or_404(db, Subject, payload.subject_id, "Subject")
+    student = _get_or_404(db, StudentProfile, payload.student_id, "Student")
+    subject = _get_or_404(db, Subject, payload.subject_id, "Subject")
+    if student.class_id and subject.class_id != student.class_id:
+        raise HTTPException(
+            status_code=400,
+            detail="Selected subject does not belong to the student's enrolled class.",
+        )
 
     existing = db.scalar(
         select(TeacherStudentMapping).where(
@@ -522,8 +554,13 @@ def list_student_subject_mappings(db: Session, student_id: Optional[uuid.UUID] =
 
 
 def map_student_subject(db: Session, payload: StudentSubjectMappingCreate) -> StudentSubjectMappingOut:
-    _get_or_404(db, StudentProfile, payload.student_id, "Student")
-    _get_or_404(db, Subject, payload.subject_id, "Subject")
+    student = _get_or_404(db, StudentProfile, payload.student_id, "Student")
+    subject = _get_or_404(db, Subject, payload.subject_id, "Subject")
+    if student.class_id and subject.class_id != student.class_id:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot enroll student in a subject from a different class.",
+        )
 
     existing = db.scalar(
         select(StudentSubjectMapping).where(
@@ -605,7 +642,13 @@ def get_teacher_academic_bundle(db: Session, user: User) -> TeacherAcademicBundl
     if not subject_ids:
         return TeacherAcademicBundleOut(subjects=[], chapters=[], concepts=[], materials=[])
 
-    subjects = list(db.scalars(select(Subject).where(Subject.id.in_(subject_ids), Subject.is_active.is_(True))).all())
+    subjects = list(
+        db.scalars(
+            select(Subject)
+            .where(Subject.id.in_(subject_ids), Subject.is_active.is_(True))
+            .order_by(Subject.name.asc())
+        ).all()
+    )
     chapters = list(
         db.scalars(
             select(Chapter)
@@ -762,7 +805,13 @@ def get_student_academic_bundle(db: Session, user: User) -> StudentAcademicBundl
     if not subject_ids:
         return StudentAcademicBundleOut(subjects=[], chapters=[])
 
-    subjects = list(db.scalars(select(Subject).where(Subject.id.in_(subject_ids), Subject.is_active.is_(True))).all())
+    subjects = list(
+        db.scalars(
+            select(Subject)
+            .where(Subject.id.in_(subject_ids), Subject.is_active.is_(True))
+            .order_by(Subject.name.asc())
+        ).all()
+    )
     chapters = list(
         db.scalars(
             select(Chapter)

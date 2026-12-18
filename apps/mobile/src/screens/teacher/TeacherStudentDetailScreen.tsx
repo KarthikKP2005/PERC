@@ -1,5 +1,6 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { useCallback, useEffect, useState } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
+import { useCallback, useRef, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
 import {
   fetchTeacherInterventions,
@@ -8,6 +9,7 @@ import {
   generateTeacherStudentReport,
   postTeacherFeedback,
   reviewTeacherIntervention,
+  sendTeacherReminder,
   type AttendanceRecord,
   type InterventionItem,
   type TeacherStudentAnalytics,
@@ -23,12 +25,15 @@ export function TeacherStudentDetailScreen({ route }: Props) {
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [interventions, setInterventions] = useState<InterventionItem[]>([]);
   const [feedbackText, setFeedbackText] = useState('');
+  const [reminderTitle, setReminderTitle] = useState('');
+  const [reminderMessage, setReminderMessage] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const hasLoadedRef = useRef(false);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!hasLoadedRef.current) setLoading(true);
     setError(null);
     try {
       const [ana, att, ivs] = await Promise.all([
@@ -39,6 +44,7 @@ export function TeacherStudentDetailScreen({ route }: Props) {
       setAnalytics(ana);
       setAttendance(att);
       setInterventions(ivs.filter((i) => i.student_id === studentId));
+      hasLoadedRef.current = true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load student details.');
     } finally {
@@ -46,9 +52,11 @@ export function TeacherStudentDetailScreen({ route }: Props) {
     }
   }, [studentId]);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load]),
+  );
 
   const handleReviewIntervention = async (
     id: string,
@@ -80,6 +88,27 @@ export function TeacherStudentDetailScreen({ route }: Props) {
       setNotice('Feedback saved and shared with student and linked parent.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save feedback.');
+    }
+  };
+
+  const handleSendReminder = async () => {
+    if (reminderTitle.trim().length < 3 || reminderMessage.trim().length < 3) {
+      setError('Enter both reminder title and message (at least 3 characters).');
+      return;
+    }
+    try {
+      setError(null);
+      await sendTeacherReminder({
+        student_id: studentId,
+        title: reminderTitle.trim(),
+        message: reminderMessage.trim(),
+        notify_parent: true,
+      });
+      setReminderTitle('');
+      setReminderMessage('');
+      setNotice('Reminder notification dispatched to student and linked parent.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send reminder notification.');
     }
   };
 
@@ -132,6 +161,31 @@ export function TeacherStudentDetailScreen({ route }: Props) {
         } • ${attPct !== null ? `${attPct}% att.` : 'No attendance'}`}
         hint={`${analytics.weak_concepts.weak_concepts.length} weak concept(s) detected`}
       />
+
+      <Text className="mb-2 text-sm font-bold text-slate-900">
+        Subject Performance ({analytics.progress.subject_performance.length})
+      </Text>
+      {analytics.progress.subject_performance.length === 0 ? (
+        <EmptyState
+          title="No enrolled subjects"
+          description="Subject mastery will appear once this student is enrolled in subjects."
+        />
+      ) : (
+        analytics.progress.subject_performance.map((sp) => (
+          <View key={sp.subject_id} className="mb-2.5 rounded-2xl border border-slate-200 bg-white p-3.5">
+            <View className="flex-row items-center justify-between">
+              <Text className="text-sm font-semibold text-slate-900">{sp.subject_name}</Text>
+              <Text className="text-xs font-bold text-brand-700">
+                {sp.accuracy_pct !== null ? `${sp.accuracy_pct}%` : 'No attempts'}
+              </Text>
+            </View>
+            <Text className="mt-1 text-xs text-slate-500">
+              Mastered {sp.mastered_concepts}/{sp.total_core_concepts} core concepts •{' '}
+              {sp.attempted_questions} attempted
+            </Text>
+          </View>
+        ))
+      )}
 
       <Pressable
         onPress={() => void handleGenerateReport()}
@@ -189,6 +243,29 @@ export function TeacherStudentDetailScreen({ route }: Props) {
           className="mt-3 items-center rounded-xl bg-brand-600 py-2.5"
         >
           <Text className="text-xs font-semibold text-white">Submit Feedback</Text>
+        </Pressable>
+      </View>
+
+      <View className="mt-3 rounded-2xl border border-slate-200 bg-white p-4">
+        <Text className="text-sm font-bold text-slate-900">Send Study / Revision Reminder Notification</Text>
+        <TextInput
+          value={reminderTitle}
+          onChangeText={setReminderTitle}
+          placeholder="Reminder title (e.g., Revise Irrational Numbers)"
+          className="mt-2 rounded-xl border border-slate-300 px-3 py-2 text-sm"
+        />
+        <TextInput
+          value={reminderMessage}
+          onChangeText={setReminderMessage}
+          placeholder="Reminder message for student & parent notifications..."
+          multiline
+          className="mt-2 rounded-xl border border-slate-300 px-3 py-2 text-sm"
+        />
+        <Pressable
+          onPress={() => void handleSendReminder()}
+          className="mt-3 items-center rounded-xl bg-slate-800 py-2.5"
+        >
+          <Text className="text-xs font-semibold text-white">Send Reminder Notification</Text>
         </Pressable>
       </View>
     </ScreenContainer>

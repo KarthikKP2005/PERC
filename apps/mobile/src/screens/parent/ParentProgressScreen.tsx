@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
+import { useCallback, useRef, useState } from 'react';
 import { Text, View } from 'react-native';
 import {
   fetchParentChildProgress,
@@ -11,17 +12,20 @@ export function ParentProgressScreen() {
   const [detail, setDetail] = useState<ParentChildDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const hasLoadedRef = useRef(false);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!hasLoadedRef.current) setLoading(true);
     setError(null);
     try {
       const overview = await fetchParentOverview();
       if (overview.children.length === 0) {
         setDetail(null);
+        hasLoadedRef.current = true;
         return;
       }
       setDetail(await fetchParentChildProgress(overview.children[0].student_id));
+      hasLoadedRef.current = true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load child progress.');
     } finally {
@@ -29,9 +33,11 @@ export function ParentProgressScreen() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load]),
+  );
 
   if (loading) return <LoadingState message="Loading academic progress..." />;
   if (error) {
@@ -56,7 +62,7 @@ export function ParentProgressScreen() {
     <ScreenContainer>
       <Text className="text-xl font-bold text-slate-900">{detail.student_name} — Progress</Text>
       <Text className="mb-4 mt-1 text-xs text-slate-500">
-        {detail.class_name ?? 'Class 10'} • Syllabus, Tests, Concepts & Teacher Feedback
+        {detail.class_name ?? 'Active Class'} • Syllabus, Tests, Concepts & Teacher Feedback
       </Text>
 
       <MetricCard
@@ -66,6 +72,31 @@ export function ParentProgressScreen() {
           detail.attendance_pct !== null ? `${detail.attendance_pct}%` : 'No logs yet'
         }`}
       />
+
+      <Text className="mb-2 text-sm font-bold text-slate-900">
+        Enrolled Subjects ({detail.subject_performance?.length ?? 0})
+      </Text>
+      {!detail.subject_performance || detail.subject_performance.length === 0 ? (
+        <EmptyState
+          title="No enrolled subjects yet"
+          description="Subject-wise progress appears once subjects are assigned."
+        />
+      ) : (
+        detail.subject_performance.map((sp) => (
+          <View key={sp.subject_id} className="mb-2.5 rounded-2xl border border-slate-200 bg-white p-3.5">
+            <View className="flex-row items-center justify-between">
+              <Text className="text-sm font-semibold text-slate-900">{sp.subject_name}</Text>
+              <Text className="text-xs font-bold text-brand-700">
+                {sp.accuracy_pct !== null ? `${sp.accuracy_pct}%` : 'No attempts yet'}
+              </Text>
+            </View>
+            <Text className="mt-1 text-xs text-slate-500">
+              Mastered {sp.mastered_concepts}/{sp.total_core_concepts} core concepts •{' '}
+              {sp.attempted_questions} attempted
+            </Text>
+          </View>
+        ))
+      )}
 
       <View className="mb-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4">
         <Text className="text-xs font-bold uppercase text-emerald-800">Strong Concepts</Text>

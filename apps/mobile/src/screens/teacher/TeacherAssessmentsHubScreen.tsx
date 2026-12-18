@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Pressable, Text, TextInput, View } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
+import { useCallback, useRef, useState } from 'react';
+import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import {
   createTeacherTest,
   evaluateSubjectiveAttempt,
@@ -22,6 +23,7 @@ export function TeacherAssessmentsHubScreen() {
   const [academic, setAcademic] = useState<TeacherAcademicBundle | null>(null);
   const [questions, setQuestions] = useState<TeacherQuestionItem[]>([]);
   const [tests, setTests] = useState<TeacherTestItem[]>([]);
+  const [selectedSubjectId, setSelectedSubjectId] = useState<string>('');
   const [selectedQuestionIds, setSelectedQuestionIds] = useState<string[]>([]);
   const [testTitle, setTestTitle] = useState('');
   const [durationMins, setDurationMins] = useState('20');
@@ -32,9 +34,10 @@ export function TeacherAssessmentsHubScreen() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const hasLoadedRef = useRef(false);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!hasLoadedRef.current) setLoading(true);
     setError(null);
     try {
       const [acad, qList, tList] = await Promise.all([
@@ -45,6 +48,10 @@ export function TeacherAssessmentsHubScreen() {
       setAcademic(acad);
       setQuestions(qList);
       setTests(tList);
+      setSelectedSubjectId((prev) =>
+        acad.subjects.some((s) => s.id === prev) ? prev : acad.subjects[0]?.id ?? '',
+      );
+      hasLoadedRef.current = true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load assessments.');
     } finally {
@@ -52,9 +59,11 @@ export function TeacherAssessmentsHubScreen() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load]),
+  );
 
   if (section === 'syllabus') {
     return (
@@ -79,7 +88,7 @@ export function TeacherAssessmentsHubScreen() {
   };
 
   const handleCreateTest = async () => {
-    const subjectId = academic?.subjects[0]?.id;
+    const subjectId = selectedSubjectId || academic?.subjects[0]?.id;
     if (!subjectId) {
       setError('No assigned subject found.');
       return;
@@ -185,10 +194,39 @@ export function TeacherAssessmentsHubScreen() {
 
       <View className="mb-5 rounded-2xl border border-slate-200 bg-white p-4">
         <Text className="text-sm font-bold text-slate-900">Create Weekly Test</Text>
+        {academic && academic.subjects.length > 0 ? (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mt-2">
+            {academic.subjects.map((subj) => {
+              const active = (selectedSubjectId || academic.subjects[0]?.id) === subj.id;
+              return (
+                <Pressable
+                  key={subj.id}
+                  onPress={() => {
+                    setSelectedSubjectId(subj.id);
+                    setSelectedQuestionIds([]);
+                  }}
+                  className={`mr-2 rounded-full border px-3 py-1.5 ${
+                    active ? 'border-brand-600 bg-brand-600' : 'border-slate-200 bg-slate-50'
+                  }`}
+                >
+                  <Text
+                    className={`text-xs font-semibold ${active ? 'text-white' : 'text-slate-700'}`}
+                  >
+                    {subj.name} ({subj.code})
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        ) : (
+          <Text className="mt-2 text-xs text-slate-500">
+            No assigned subjects yet. Ask admin to allocate students and subjects.
+          </Text>
+        )}
         <TextInput
           value={testTitle}
           onChangeText={setTestTitle}
-          placeholder="Test title (e.g., Real Numbers Weekly Test 1)"
+          placeholder="Test title (e.g., Weekly Assessment 1)"
           className="mt-2 rounded-xl border border-slate-300 px-3 py-2 text-sm"
         />
         <TextInput
@@ -201,22 +239,35 @@ export function TeacherAssessmentsHubScreen() {
         <Text className="mt-3 mb-2 text-xs font-semibold text-slate-600">
           Select Questions ({selectedQuestionIds.length} selected):
         </Text>
-        {questions.slice(0, 8).map((q) => {
-          const checked = selectedQuestionIds.includes(q.id);
-          return (
-            <Pressable
-              key={q.id}
-              onPress={() => toggleQuestion(q.id)}
-              className={`mb-2 rounded-xl border p-3 ${
-                checked ? 'border-brand-600 bg-brand-50' : 'border-slate-200 bg-slate-50'
-              }`}
-            >
-              <Text className="text-xs font-medium text-slate-900">
-                [{q.question_type.toUpperCase()} • {q.difficulty}] {q.prompt}
+        {(() => {
+          const activeSubjId = selectedSubjectId || academic?.subjects[0]?.id;
+          const filteredQuestions = activeSubjId
+            ? questions.filter((q) => !q.subject_id || q.subject_id === activeSubjId)
+            : questions;
+          if (filteredQuestions.length === 0) {
+            return (
+              <Text className="mb-2 text-xs text-slate-500">
+                No questions in bank for the selected subject yet.
               </Text>
-            </Pressable>
-          );
-        })}
+            );
+          }
+          return filteredQuestions.map((q) => {
+            const checked = selectedQuestionIds.includes(q.id);
+            return (
+              <Pressable
+                key={q.id}
+                onPress={() => toggleQuestion(q.id)}
+                className={`mb-2 rounded-xl border p-3 ${
+                  checked ? 'border-brand-600 bg-brand-50' : 'border-slate-200 bg-slate-50'
+                }`}
+              >
+                <Text className="text-xs font-medium text-slate-900">
+                  [{q.question_type.toUpperCase()} • {q.difficulty}] {q.prompt}
+                </Text>
+              </Pressable>
+            );
+          });
+        })()}
         <Pressable
           disabled={submitting}
           onPress={() => void handleCreateTest()}
@@ -237,12 +288,20 @@ export function TeacherAssessmentsHubScreen() {
           description="Select questions above to publish your first weekly test."
         />
       ) : (
-        tests.map((t) => (
-          <View key={t.id} className="mb-3 rounded-2xl border border-slate-200 bg-white p-4">
-            <Text className="text-sm font-bold text-slate-900">{t.title}</Text>
-            <Text className="mt-0.5 text-xs text-slate-500">
-              {t.question_count} questions • {t.total_marks} marks • {t.duration_minutes} mins
-            </Text>
+        tests.map((t) => {
+          const subjLabel =
+            t.subject_name ??
+            academic?.subjects.find((s) => s.id === t.subject_id)?.name ??
+            'Subject';
+          return (
+            <View key={t.id} className="mb-3 rounded-2xl border border-slate-200 bg-white p-4">
+              <Text className="text-[11px] font-semibold uppercase text-brand-700">
+                {subjLabel}
+              </Text>
+              <Text className="text-sm font-bold text-slate-900">{t.title}</Text>
+              <Text className="mt-0.5 text-xs text-slate-500">
+                {t.question_count} questions • {t.total_marks} marks • {t.duration_minutes} mins
+              </Text>
             <Pressable
               onPress={() => void handleLoadAttempts(t.id)}
               className="mt-2 self-start rounded-lg bg-slate-100 px-3 py-1.5"
@@ -268,7 +327,8 @@ export function TeacherAssessmentsHubScreen() {
               </View>
             ))}
           </View>
-        ))
+          );
+        })
       )}
 
       {gradingAttempt ? (

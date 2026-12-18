@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.analytics.engine import ConceptMetrics, RuleBasedMasteryCalculator
 from app.analytics.recommender import RuleBasedQuestionRecommender
+from app.automation.notifications import NotificationDispatcher
 from app.core.config import Settings
 from app.models import (
     Chapter,
@@ -31,6 +32,7 @@ from app.schemas.analytics import (
     AdminAnalyticsOverviewOut,
     AdminConceptAnalyticsOut,
     AdminStudentAttentionOut,
+    AdminSubjectAnalyticsOut,
     AttemptTrendPointOut,
     ChapterProgressOut,
     ConceptMasteryBreakdownOut,
@@ -178,6 +180,17 @@ def recalculate_student_concept_performance(
                         recommended_question_ids=rec_ids,
                     )
                 )
+                stu = db.get(StudentProfile, student_id)
+                con = db.get(Concept, concept_id)
+                if stu is not None and con is not None:
+                    NotificationDispatcher(settings).send_fcm_reminder(
+                        db,
+                        stu.user_id,
+                        "revision_reminder",
+                        f"Revision Reminder: {con.title}",
+                        f"Scheduled {priority}-priority practice revision for {con.title} on {target_date}.",
+                        {"concept_id": str(concept_id), "scheduled_for": str(target_date)},
+                    )
             else:
                 pending_rev.priority = priority
                 pending_rev.scheduled_for = target_date
@@ -238,7 +251,13 @@ def get_student_progress(
         ).all()
     )
     subjects = (
-        list(db.scalars(select(Subject).where(Subject.id.in_(subject_ids), Subject.is_active.is_(True))).all())
+        list(
+            db.scalars(
+                select(Subject)
+                .where(Subject.id.in_(subject_ids), Subject.is_active.is_(True))
+                .order_by(Subject.name.asc())
+            ).all()
+        )
         if subject_ids
         else []
     )
@@ -439,9 +458,13 @@ def get_student_progress(
 
 
 def get_student_weak_concepts(
-    db: Session, student_id: uuid.UUID, settings: Settings
+    db: Session,
+    student_id: uuid.UUID,
+    settings: Settings,
+    progress: Optional[StudentProgressOut] = None,
 ) -> WeakConceptsResponseOut:
-    progress = get_student_progress(db, student_id, settings)
+    if progress is None:
+        progress = get_student_progress(db, student_id, settings)
     recommender = RuleBasedQuestionRecommender()
 
     weak_items: List[WeakConceptDetailOut] = []
@@ -589,9 +612,10 @@ def get_teacher_student_analytics(
     if assigned is None:
         raise HTTPException(status_code=403, detail="Student is not assigned to you.")
 
+    progress = get_student_progress(db, student_id, settings)
     return TeacherStudentAnalyticsOut(
-        progress=get_student_progress(db, student_id, settings),
-        weak_concepts=get_student_weak_concepts(db, student_id, settings),
+        progress=progress,
+        weak_concepts=get_student_weak_concepts(db, student_id, settings, progress=progress),
     )
 
 
@@ -600,7 +624,12 @@ def get_admin_analytics_overview(db: Session, settings: Settings) -> AdminAnalyt
         select(Concept, Chapter.title, Subject.name)
         .join(Chapter, Concept.chapter_id == Chapter.id)
         .join(Subject, Chapter.subject_id == Subject.id)
-        .where(Concept.is_active.is_(True), Concept.syllabus_status != "archived")
+        .where(
+            Concept.is_active.is_(True),
+            Concept.syllabus_status != "archived",
+            Chapter.is_active.is_(True),
+            Subject.is_active.is_(True),
+        )
         .order_by(Subject.name.asc(), Chapter.chapter_number.asc(), Concept.order_index.asc())
     ).all()
 
@@ -667,8 +696,70 @@ def get_admin_analytics_overview(db: Session, settings: Settings) -> AdminAnalyt
                 )
             )
 
+    subject_rows = db.execute(
+        select(Subject, SchoolClass.name)
+        .outerjoin(SchoolClass, Subject.class_id == SchoolClass.id)
+        .where(Subject.is_active.is_(True))
+        .order_by(Subject.name.asc())
+    ).all()
+    subject_analytics: List[AdminSubjectAnalyticsOut] = []
+    for subj, cls_name in subject_rows:
+        chapters_cnt = (
+            db.scalar(
+                select(func.count(Chapter.id)).where(
+                    Chapter.subject_id == subj.id,
+                    Chapter.is_active.is_(True),
+                )
+            )
+            or 0
+        )
+        concepts_cnt = (
+            db.scalar(
+                select(func.count(Concept.id))
+                .join(Chapter, Concept.chapter_id == Chapter.id)
+                .where(
+                    Chapter.subject_id == subj.id,
+                    Chapter.is_active.is_(True),
+                    Concept.is_active.is_(True),
+                    Concept.syllabus_status != "archived",
+                )
+            )
+            or 0
+        )
+        enrolled_cnt = (
+            db.scalar(
+                select(func.count(func.distinct(StudentSubjectMapping.student_id))).where(
+                    StudentSubjectMapping.subject_id == subj.id,
+                    StudentSubjectMapping.is_active.is_(True),
+                )
+            )
+            or 0
+        )
+        subj_avg_acc = db.scalar(
+            select(func.avg(ConceptPerformance.accuracy_pct))
+            .join(Concept, ConceptPerformance.concept_id == Concept.id)
+            .join(Chapter, Concept.chapter_id == Chapter.id)
+            .where(
+                Chapter.subject_id == subj.id,
+                ConceptPerformance.attempted_count >= settings.min_attempts_for_classification,
+            )
+        )
+        subject_analytics.append(
+            AdminSubjectAnalyticsOut(
+                subject_id=subj.id,
+                subject_name=subj.name,
+                subject_code=subj.code,
+                class_name=cls_name,
+                chapters_count=chapters_cnt,
+                concepts_count=concepts_cnt,
+                enrolled_students_count=enrolled_cnt,
+                avg_accuracy_pct=round(float(subj_avg_acc), 2) if subj_avg_acc is not None else None,
+            )
+        )
+
     attention_list.sort(key=lambda x: x.weak_concepts_count, reverse=True)
     return AdminAnalyticsOverviewOut(
         concept_analytics=concept_analytics,
         students_requiring_attention=attention_list,
+        subject_analytics=subject_analytics,
     )

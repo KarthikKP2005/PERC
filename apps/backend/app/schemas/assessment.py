@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from typing import Any, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -63,6 +63,8 @@ class QuestionStaffOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: uuid.UUID
     concept_id: uuid.UUID
+    subject_id: Optional[uuid.UUID] = None
+    subject_name: Optional[str] = None
     question_type: QuestionType
     difficulty: DifficultyLevel
     prompt: str
@@ -89,6 +91,24 @@ class QuestionPublicOut(BaseModel):
 class QuestionSeedOut(BaseModel):
     class_id: uuid.UUID
     questions_created: int
+
+
+class AIQuestionGenerateIn(BaseModel):
+    concept_id: uuid.UUID
+    subject_id: Optional[uuid.UUID] = None
+    subject_name: Optional[str] = None
+    question_type: QuestionType = "mcq"
+    difficulty: DifficultyLevel = "medium"
+    count: int = Field(default=3, ge=1, le=10)
+    save_to_bank: bool = True
+
+
+class AIQuestionGenerateOut(BaseModel):
+    questions_generated: int
+    questions_saved: int
+    model: str
+    token_usage: Dict[str, Any] = Field(default_factory=dict)
+    items: List[QuestionStaffOut]
 
 
 # ------------------------------------------------------------------------------
@@ -139,6 +159,7 @@ class TestOut(BaseModel):
     id: uuid.UUID
     teacher_id: uuid.UUID
     subject_id: uuid.UUID
+    subject_name: Optional[str] = None
     chapter_id: Optional[uuid.UUID] = None
     title: str
     test_type: TestType

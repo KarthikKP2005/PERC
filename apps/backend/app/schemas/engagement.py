@@ -4,6 +4,8 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.analytics import ChapterProgressOut, SubjectPerformanceOut
+
 
 AttendanceStatus = Literal["present", "absent", "late", "excused"]
 FeedbackCategory = Literal["academic", "attendance", "intervention", "praise"]
@@ -184,3 +186,48 @@ class ParentChildDetailOut(BaseModel):
     pending_assignments: List[Dict[str, Any]]
     teacher_feedback: List[TeacherFeedbackOut]
     upcoming_examinations: List[CalendarEventOut]
+    subject_performance: List[SubjectPerformanceOut] = []
+    chapter_progress: List[ChapterProgressOut] = []
+
+
+# ------------------------------------------------------------------------------
+# Topic Doubt Clearance & Teacher Reminders
+# ------------------------------------------------------------------------------
+DoubtStatus = Literal["open", "answered"]
+
+
+class TopicDoubtCreateIn(BaseModel):
+    concept_id: uuid.UUID
+    doubt_text: str = Field(min_length=3, max_length=2000)
+
+
+class TopicDoubtAnswerIn(BaseModel):
+    answer_text: str = Field(min_length=2, max_length=4000)
+
+
+class TopicDoubtOut(BaseModel):
+    id: uuid.UUID
+    student_id: uuid.UUID
+    student_name: str
+    subject_id: uuid.UUID
+    subject_name: str
+    chapter_id: uuid.UUID
+    chapter_title: str
+    concept_id: uuid.UUID
+    concept_title: str
+    doubt_text: str
+    status: DoubtStatus
+    teacher_answer: Optional[str] = None
+    answered_by_teacher_id: Optional[uuid.UUID] = None
+    answered_by_teacher_name: Optional[str] = None
+    answered_at: Optional[datetime] = None
+    student_read_at: Optional[datetime] = None
+    created_at: datetime
+
+
+class TeacherReminderIn(BaseModel):
+    student_id: uuid.UUID
+    title: str = Field(min_length=3, max_length=200)
+    message: str = Field(min_length=3, max_length=1500)
+    concept_id: Optional[uuid.UUID] = None
+    notify_parent: bool = True

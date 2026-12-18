@@ -28,6 +28,7 @@ from app.models import (
 )
 from app.schemas.dashboard import (
     AdminOverviewOut,
+    AdminSubjectSummaryOut,
     LinkedChildSummary,
     ParentOverviewOut,
     StudentOverviewOut,
@@ -96,14 +97,53 @@ def get_admin_overview(db: Session) -> AdminOverviewOut:
         select(func.avg(TestAttempt.accuracy_pct)).where(TestAttempt.status == "evaluated")
     )
 
+    subject_rows = db.execute(
+        select(Subject, SchoolClass.name)
+        .outerjoin(SchoolClass, Subject.class_id == SchoolClass.id)
+        .where(Subject.is_active.is_(True))
+        .order_by(Subject.name.asc())
+    ).all()
+    subject_summaries: List[AdminSubjectSummaryOut] = []
+    for subj, cls_name in subject_rows:
+        ch_count = (
+            db.scalar(
+                select(func.count(Chapter.id)).where(
+                    Chapter.subject_id == subj.id,
+                    Chapter.is_active.is_(True),
+                )
+            )
+            or 0
+        )
+        enrolled_count = (
+            db.scalar(
+                select(func.count(distinct(StudentSubjectMapping.student_id))).where(
+                    StudentSubjectMapping.subject_id == subj.id,
+                    StudentSubjectMapping.is_active.is_(True),
+                )
+            )
+            or 0
+        )
+        subject_summaries.append(
+            AdminSubjectSummaryOut(
+                subject_id=subj.id,
+                name=subj.name,
+                code=subj.code,
+                class_name=cls_name,
+                chapters_count=ch_count,
+                enrolled_students_count=enrolled_count,
+            )
+        )
+
     return AdminOverviewOut(
         total_students=total_students,
         total_teachers=total_teachers,
         active_batches=active_batches,
+        active_subjects_count=len(subject_summaries),
         attendance_pct=_calculate_attendance_pct(db),
         overall_performance_pct=round(float(avg_accuracy), 2) if avg_accuracy is not None else None,
         interventions_pending=interventions_pending,
         upcoming_examinations=_upcoming_exams(db),
+        subject_summaries=subject_summaries,
     )
 
 

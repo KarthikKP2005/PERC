@@ -67,6 +67,24 @@ export function ChapterOverviewScreen({ route, navigation }: Props) {
         </Text>
         <Text className="mt-1 text-xl font-bold text-slate-900">{chapter.title}</Text>
         <Text className="mt-2 text-xs leading-5 text-slate-700">{chapter.glimpse}</Text>
+        <Pressable
+          onPress={() => {
+            const parentNav = navigation.getParent();
+            parentNav?.navigate('Home', {
+              screen: 'AIDoubtSession',
+              params: {
+                subjectId: chapter.subject_id,
+                chapterId: chapter.id,
+                topicTitle: chapter.title,
+              },
+            });
+          }}
+          className="mt-3 self-start rounded-xl bg-brand-600 px-3.5 py-2 active:opacity-85"
+        >
+          <Text className="text-xs font-semibold text-white">
+            Ask AI Tutor about this Chapter →
+          </Text>
+        </Pressable>
       </View>
 
       {chapter.learning_objectives.length > 0 ? (

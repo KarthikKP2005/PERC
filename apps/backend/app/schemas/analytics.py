@@ -149,6 +149,18 @@ class AdminStudentAttentionOut(BaseModel):
     overall_accuracy_pct: Optional[float] = None
 
 
+class AdminSubjectAnalyticsOut(BaseModel):
+    subject_id: uuid.UUID
+    subject_name: str
+    subject_code: str
+    class_name: Optional[str] = None
+    chapters_count: int = 0
+    concepts_count: int = 0
+    enrolled_students_count: int = 0
+    avg_accuracy_pct: Optional[float] = None
+
+
 class AdminAnalyticsOverviewOut(BaseModel):
     concept_analytics: List[AdminConceptAnalyticsOut]
     students_requiring_attention: List[AdminStudentAttentionOut]
+    subject_analytics: List[AdminSubjectAnalyticsOut] = []

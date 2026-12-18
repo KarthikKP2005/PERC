@@ -23,6 +23,10 @@ from app.schemas.engagement import (
     TeacherAttemptDetailOut,
     TeacherFeedbackIn,
     TeacherFeedbackOut,
+    TeacherReminderIn,
+    TopicDoubtAnswerIn,
+    TopicDoubtCreateIn,
+    TopicDoubtOut,
     WeeklyReportOut,
 )
 from app.services import engagement_service
@@ -208,3 +212,79 @@ def read_my_notifications(
     db: Session = Depends(get_db),
 ):
     return engagement_service.list_my_notifications(db, current_user)
+
+
+@router.post("/notifications/{notification_id}/read", response_model=NotificationOut)
+def mark_my_notification_read(
+    notification_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return engagement_service.mark_notification_read(db, current_user, notification_id)
+
+
+@router.post("/teacher/reminders", response_model=NotificationOut, status_code=status.HTTP_201_CREATED)
+def send_teacher_reminder(
+    payload: TeacherReminderIn,
+    current_user: User = Depends(require_roles("teacher")),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    return engagement_service.send_teacher_reminder(db, current_user, payload, settings)
+
+
+@router.post("/student/doubts", response_model=TopicDoubtOut, status_code=status.HTTP_201_CREATED)
+def create_student_doubt(
+    payload: TopicDoubtCreateIn,
+    current_user: User = Depends(require_roles("student")),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    return engagement_service.create_student_doubt(db, current_user, payload, settings)
+
+
+@router.get("/student/doubts", response_model=List[TopicDoubtOut])
+def list_student_doubts(
+    concept_id: Optional[uuid.UUID] = None,
+    current_user: User = Depends(require_roles("student")),
+    db: Session = Depends(get_db),
+):
+    return engagement_service.list_student_doubts(db, current_user, concept_id)
+
+
+@router.post("/student/doubts/{doubt_id}/read", response_model=TopicDoubtOut)
+def mark_student_doubt_read(
+    doubt_id: uuid.UUID,
+    current_user: User = Depends(require_roles("student")),
+    db: Session = Depends(get_db),
+):
+    return engagement_service.mark_student_doubt_read(db, current_user, doubt_id)
+
+
+@router.get("/teacher/doubts", response_model=List[TopicDoubtOut])
+def list_teacher_doubts(
+    status_filter: Optional[str] = None,
+    current_user: User = Depends(require_roles("teacher")),
+    db: Session = Depends(get_db),
+):
+    return engagement_service.list_teacher_doubts(db, current_user, status_filter)
+
+
+@router.post("/teacher/doubts/{doubt_id}/answer", response_model=TopicDoubtOut)
+def answer_teacher_doubt(
+    doubt_id: uuid.UUID,
+    payload: TopicDoubtAnswerIn,
+    current_user: User = Depends(require_roles("teacher")),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    return engagement_service.answer_teacher_doubt(db, current_user, doubt_id, payload, settings)
+
+
+@router.get("/admin/doubts", response_model=List[TopicDoubtOut])
+def list_admin_doubts(
+    status_filter: Optional[str] = None,
+    _: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    return engagement_service.list_admin_doubts(db, status_filter)

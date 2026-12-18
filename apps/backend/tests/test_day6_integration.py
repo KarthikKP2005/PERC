@@ -28,7 +28,7 @@ def _token(user_id: uuid.UUID) -> str:
 
 
 def test_requested_analytics_edge_cases():
-    settings = Settings(min_attempts_for_classification=5)
+    settings = Settings(_env_file=None, min_attempts_for_classification=5)
     calc = RuleBasedMasteryCalculator(settings)
     rec = RuleBasedQuestionRecommender()
     base = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
@@ -93,6 +93,7 @@ def journey_env():
 
     def override_settings():
         return Settings(
+            _env_file=None,
             app_env="test",
             database_url="sqlite://",
             supabase_jwt_secret=TEST_JWT_SECRET,

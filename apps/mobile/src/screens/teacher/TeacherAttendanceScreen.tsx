@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Pressable, Text, TextInput, View } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
+import { useCallback, useRef, useState } from 'react';
+import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import {
   fetchTeacherStudents,
   recordTeacherAttendance,
@@ -10,27 +11,30 @@ import { EmptyState, ErrorState, LoadingState, ScreenContainer } from '../../com
 type AttStatus = 'present' | 'absent' | 'late' | 'excused';
 
 export function TeacherAttendanceScreen() {
-  const [students, setStudents] = useState<TeacherAssignedStudent[]>([]);
+  const [allocations, setAllocations] = useState<TeacherAssignedStudent[]>([]);
+  const [selectedSubjectId, setSelectedSubjectId] = useState<string>('');
   const [attendanceDate, setAttendanceDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [statuses, setStatuses] = useState<Record<string, AttStatus>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const hasLoadedRef = useRef(false);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!hasLoadedRef.current) setLoading(true);
     setError(null);
     try {
       const list = await fetchTeacherStudents();
-      // Deduplicate by student_id for daily roll call
-      const unique = Array.from(new Map(list.map((s) => [s.student_id, s])).values());
-      setStudents(unique);
-      const init: Record<string, AttStatus> = {};
-      unique.forEach((s) => {
-        init[s.student_id] = 'present';
+      setAllocations(list);
+      setStatuses((prev) => {
+        const next: Record<string, AttStatus> = { ...prev };
+        list.forEach((s) => {
+          if (!next[s.student_id]) next[s.student_id] = 'present';
+        });
+        return next;
       });
-      setStatuses(init);
+      hasLoadedRef.current = true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load students.');
     } finally {
@@ -38,9 +42,19 @@ export function TeacherAttendanceScreen() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load]),
+  );
+
+  const subjectOptions = Array.from(
+    new Map(allocations.map((a) => [a.subject_id, { id: a.subject_id, name: a.subject_name }])).values(),
+  );
+  const scopedAllocations = selectedSubjectId
+    ? allocations.filter((a) => a.subject_id === selectedSubjectId)
+    : allocations;
+  const students = Array.from(new Map(scopedAllocations.map((s) => [s.student_id, s])).values());
 
   const handleSave = async () => {
     if (students.length === 0) return;
@@ -50,7 +64,7 @@ export function TeacherAttendanceScreen() {
     try {
       await recordTeacherAttendance({
         attendance_date: attendanceDate,
-        subject_id: students[0]?.subject_id ?? null,
+        subject_id: selectedSubjectId || null,
         records: students.map((s) => ({
           student_id: s.student_id,
           status: statuses[s.student_id] ?? 'present',
@@ -87,6 +101,45 @@ export function TeacherAttendanceScreen() {
           onChangeText={setAttendanceDate}
           className="rounded-xl border border-slate-300 px-3 py-2 text-sm"
         />
+        {subjectOptions.length > 0 ? (
+          <View className="mt-3">
+            <Text className="mb-1.5 text-xs font-semibold text-slate-600">Subject Scope</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              <Pressable
+                onPress={() => setSelectedSubjectId('')}
+                className={`mr-2 rounded-full border px-3 py-1 ${
+                  selectedSubjectId === '' ? 'border-brand-600 bg-brand-600' : 'border-slate-200 bg-slate-50'
+                }`}
+              >
+                <Text
+                  className={`text-xs font-semibold ${
+                    selectedSubjectId === '' ? 'text-white' : 'text-slate-700'
+                  }`}
+                >
+                  All Assigned Students
+                </Text>
+              </Pressable>
+              {subjectOptions.map((subj) => {
+                const active = selectedSubjectId === subj.id;
+                return (
+                  <Pressable
+                    key={subj.id}
+                    onPress={() => setSelectedSubjectId(subj.id)}
+                    className={`mr-2 rounded-full border px-3 py-1 ${
+                      active ? 'border-brand-600 bg-brand-600' : 'border-slate-200 bg-slate-50'
+                    }`}
+                  >
+                    <Text
+                      className={`text-xs font-semibold ${active ? 'text-white' : 'text-slate-700'}`}
+                    >
+                      {subj.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
+        ) : null}
       </View>
 
       {students.length === 0 ? (

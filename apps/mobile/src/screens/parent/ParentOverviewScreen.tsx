@@ -1,6 +1,14 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
+import { useCallback, useRef, useState } from 'react';
 import { Text, View } from 'react-native';
-import { fetchParentOverview, type ParentOverview } from '../../api/client';
+import {
+  fetchMyNotifications,
+  fetchParentOverview,
+  markNotificationRead,
+  type NotificationItem,
+  type ParentOverview,
+} from '../../api/client';
+import { NotificationsCard } from '../../components/NotificationsCard';
 import {
   EmptyState,
   ErrorState,
@@ -11,14 +19,22 @@ import {
 
 export function ParentOverviewScreen() {
   const [data, setData] = useState<ParentOverview | null>(null);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const hasLoadedRef = useRef(false);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!hasLoadedRef.current) setLoading(true);
     setError(null);
     try {
-      setData(await fetchParentOverview());
+      const [overview, notifs] = await Promise.all([
+        fetchParentOverview(),
+        fetchMyNotifications(),
+      ]);
+      setData(overview);
+      setNotifications(notifs);
+      hasLoadedRef.current = true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load parent overview.');
     } finally {
@@ -26,9 +42,20 @@ export function ParentOverviewScreen() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load]),
+  );
+
+  const handleMarkRead = async (id: string) => {
+    try {
+      const updated = await markNotificationRead(id);
+      setNotifications((prev) => prev.map((n) => (n.id === id ? updated : n)));
+    } catch {
+      // ignore transient error
+    }
+  };
 
   if (loading) return <LoadingState message="Loading child academic overview..." />;
   if (error) {
@@ -81,6 +108,8 @@ export function ParentOverviewScreen() {
           />
         </View>
       ))}
+
+      <NotificationsCard notifications={notifications} onMarkRead={handleMarkRead} />
     </ScreenContainer>
   );
 }

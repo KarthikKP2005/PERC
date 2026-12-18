@@ -1,21 +1,29 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useCallback, useEffect, useState } from 'react';
-import { Linking, Pressable, Text, View } from 'react-native';
+import { Linking, Pressable, Text, TextInput, View } from 'react-native';
 import {
+  createStudentDoubt,
   fetchStudentConceptDetail,
+  fetchStudentDoubts,
+  markStudentDoubtRead,
   type ConceptFormula,
   type StudentConceptDetail,
   type StudentMaterialItem,
+  type TopicDoubtItem,
 } from '../../api/client';
 import { ErrorState, LoadingState, ScreenContainer } from '../../components/StateViews';
 import type { LearnStackParamList } from '../../navigation/LearnStackNavigator';
 
 type Props = NativeStackScreenProps<LearnStackParamList, 'ConceptDetail'>;
-type StudyTab = 'learn' | 'examples' | 'formulas' | 'revision';
+type StudyTab = 'learn' | 'examples' | 'formulas' | 'revision' | 'doubts';
 
 export function ConceptDetailScreen({ route, navigation }: Props) {
   const { conceptId } = route.params;
   const [detail, setDetail] = useState<StudentConceptDetail | null>(null);
+  const [doubts, setDoubts] = useState<TopicDoubtItem[]>([]);
+  const [doubtText, setDoubtText] = useState('');
+  const [doubtSubmitting, setDoubtSubmitting] = useState(false);
+  const [doubtNotice, setDoubtNotice] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<StudyTab>('learn');
   const [expandedMaterialId, setExpandedMaterialId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -25,8 +33,12 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchStudentConceptDetail(conceptId);
+      const [res, doubtRows] = await Promise.all([
+        fetchStudentConceptDetail(conceptId),
+        fetchStudentDoubts(conceptId),
+      ]);
       setDetail(res);
+      setDoubts(doubtRows);
       setActiveTab('learn');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load concept.');
@@ -34,6 +46,28 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
       setLoading(false);
     }
   }, [conceptId]);
+
+  const handleSubmitDoubt = async () => {
+    if (doubtText.trim().length < 3) {
+      setDoubtNotice('Enter at least 3 characters describing your doubt.');
+      return;
+    }
+    setDoubtSubmitting(true);
+    setDoubtNotice(null);
+    try {
+      const created = await createStudentDoubt({
+        concept_id: conceptId,
+        doubt_text: doubtText.trim(),
+      });
+      setDoubts((prev) => [created, ...prev]);
+      setDoubtText('');
+      setDoubtNotice('Doubt submitted! Your teacher has been notified.');
+    } catch (err) {
+      setDoubtNotice(err instanceof Error ? err.message : 'Unable to submit doubt.');
+    } finally {
+      setDoubtSubmitting(false);
+    }
+  };
 
   useEffect(() => {
     void load();
@@ -69,6 +103,7 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
     { key: 'examples', label: `Examples (${concept.examples.length})` },
     { key: 'formulas', label: 'Formulas' },
     { key: 'revision', label: 'Revision' },
+    { key: 'doubts', label: `Doubts (${doubts.length})` },
   ];
 
   return (
@@ -210,6 +245,94 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
         </View>
       ) : null}
 
+      {activeTab === 'doubts' ? (
+        <View className="mb-3 space-y-3">
+          <View className="rounded-2xl border border-slate-200 bg-white p-4">
+            <Text className="text-xs font-bold uppercase text-brand-700">
+              Ask a Doubt on {concept.title}
+            </Text>
+            <TextInput
+              value={doubtText}
+              onChangeText={setDoubtText}
+              placeholder="Mention the exact step or concept you need cleared..."
+              multiline
+              className="mt-2 rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900"
+            />
+            {doubtNotice ? (
+              <Text className="mt-2 text-xs text-brand-700">{doubtNotice}</Text>
+            ) : null}
+            <Pressable
+              disabled={doubtSubmitting}
+              onPress={() => void handleSubmitDoubt()}
+              className={`mt-3 items-center rounded-xl py-2.5 ${
+                doubtSubmitting ? 'bg-brand-500/60' : 'bg-brand-600 active:opacity-80'
+              }`}
+            >
+              <Text className="text-xs font-semibold text-white">
+                {doubtSubmitting ? 'Sending...' : 'Ask Teacher'}
+              </Text>
+            </Pressable>
+          </View>
+
+          {doubts.length === 0 ? (
+            <View className="rounded-2xl border border-slate-200 bg-white p-4">
+              <Text className="text-center text-xs text-slate-500">
+                No doubts posted on this topic yet.
+              </Text>
+            </View>
+          ) : (
+            doubts.map((d) => (
+              <View key={d.id} className="rounded-2xl border border-slate-200 bg-white p-4">
+                <View className="flex-row items-center justify-between">
+                  <Text className="text-xs font-bold text-slate-900">Your Question</Text>
+                  <Text
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                      d.status === 'answered'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {d.status}
+                  </Text>
+                </View>
+                <Text className="mt-1.5 text-sm text-slate-800">{d.doubt_text}</Text>
+                {d.teacher_answer ? (
+                  <View className="mt-2.5 rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+                    <Text className="text-[11px] font-bold text-emerald-800">
+                      Answered by {d.answered_by_teacher_name ?? 'Teacher'}
+                    </Text>
+                    <Text className="mt-1 text-xs leading-5 text-emerald-900">
+                      {d.teacher_answer}
+                    </Text>
+                    <View className="mt-2 flex-row items-center justify-between">
+                      <Text className="text-[10px] text-emerald-700">
+                        {d.student_read_at ? 'Marked read • clears after 3h' : 'Clears 3h after reply'}
+                      </Text>
+                      {!d.student_read_at ? (
+                        <Pressable
+                          onPress={() => {
+                            void markStudentDoubtRead(d.id).then((upd) =>
+                              setDoubts((prev) => prev.map((x) => (x.id === d.id ? upd : x))),
+                            );
+                          }}
+                          className="rounded-lg bg-emerald-700 px-2.5 py-1"
+                        >
+                          <Text className="text-[10px] font-semibold text-white">Mark Read</Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  </View>
+                ) : (
+                  <Text className="mt-2 text-[11px] text-slate-500">
+                    Waiting for your teacher's reply...
+                  </Text>
+                )}
+              </View>
+            ))
+          )}
+        </View>
+      ) : null}
+
       {materials.length > 0 ? (
         <View className="mt-2 mb-4">
           <Text className="mb-2 text-xs font-bold uppercase text-slate-500">
@@ -241,6 +364,25 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
           ))}
         </View>
       ) : null}
+
+      <Pressable
+        onPress={() => {
+          const parentNav = navigation.getParent();
+          parentNav?.navigate('Home', {
+            screen: 'AIDoubtSession',
+            params: {
+              chapterId: concept.chapter_id,
+              conceptId: concept.id,
+              topicTitle: concept.title,
+            },
+          });
+        }}
+        className="mt-2 items-center rounded-xl bg-slate-900 py-3 active:opacity-80"
+      >
+        <Text className="text-xs font-semibold text-white">
+          Ask PERC AI Tutor About This Concept
+        </Text>
+      </Pressable>
 
       <Pressable
         onPress={() => {

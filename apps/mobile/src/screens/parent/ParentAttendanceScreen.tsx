@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
+import { useCallback, useRef, useState } from 'react';
 import { Text, View } from 'react-native';
 import {
   fetchParentChildAttendance,
@@ -11,17 +12,20 @@ export function ParentAttendanceScreen() {
   const [summary, setSummary] = useState<ParentAttendanceSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const hasLoadedRef = useRef(false);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!hasLoadedRef.current) setLoading(true);
     setError(null);
     try {
       const overview = await fetchParentOverview();
       if (overview.children.length === 0) {
         setSummary(null);
+        hasLoadedRef.current = true;
         return;
       }
       setSummary(await fetchParentChildAttendance(overview.children[0].student_id));
+      hasLoadedRef.current = true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load attendance.');
     } finally {
@@ -29,9 +33,11 @@ export function ParentAttendanceScreen() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load]),
+  );
 
   if (loading) return <LoadingState message="Loading attendance history..." />;
   if (error) {

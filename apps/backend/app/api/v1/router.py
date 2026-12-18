@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.api.v1.admin_academic import router as admin_academic_router
 from app.api.v1.admin_assessment import router as admin_assessment_router
+from app.api.v1.ai_doubt import router as ai_doubt_router
 from app.api.v1.analytics import router as analytics_router
 from app.api.v1.engagement import router as engagement_router
 from app.api.v1.student_academic import router as student_academic_router
@@ -101,3 +102,4 @@ api_router.include_router(student_academic_router)
 api_router.include_router(student_assessment_router)
 api_router.include_router(analytics_router)
 api_router.include_router(engagement_router)
+api_router.include_router(ai_doubt_router)

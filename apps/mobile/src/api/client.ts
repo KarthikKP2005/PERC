@@ -215,6 +215,8 @@ export interface TestAttemptReview {
 export interface TeacherQuestionItem {
   id: string;
   concept_id: string;
+  subject_id?: string | null;
+  subject_name?: string | null;
   question_type: 'mcq' | 'numerical' | 'subjective';
   difficulty: 'easy' | 'medium' | 'hard';
   prompt: string;
@@ -224,6 +226,7 @@ export interface TeacherQuestionItem {
 export interface TeacherTestItem {
   id: string;
   subject_id: string;
+  subject_name?: string | null;
   chapter_id: string | null;
   title: string;
   test_type: string;
@@ -430,6 +433,8 @@ export interface ParentChildDetail {
   pending_assignments: { id: string; title: string; status: string; due_at: string }[];
   teacher_feedback: TeacherFeedbackItem[];
   upcoming_examinations: { id: string; title: string; event_date: string }[];
+  subject_performance?: SubjectPerformance[];
+  chapter_progress?: ChapterProgress[];
 }
 
 export interface ParentAttendanceSummary {
@@ -489,7 +494,7 @@ export interface StudentAcademicBundle {
   chapters: ChapterItem[];
 }
 
-async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
+async function apiRequest<T>(path: string, init?: RequestInit, timeoutMs = 25000): Promise<T> {
   if (!supabase) {
     throw new Error('Supabase environment variables are not configured.');
   }
@@ -502,18 +507,35 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error('Authentication session not found. Please sign in.');
   }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${session.access_token}`,
-      ...(init?.headers ?? {}),
-    },
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      ...init,
+      signal: init?.signal ?? controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.access_token}`,
+        ...(init?.headers ?? {}),
+      },
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('Request timed out. Verify your network connection and backend server.');
+    }
+    throw new Error('Network error: Unable to reach the PERC server.');
+  } finally {
+    clearTimeout(timer);
+  }
 
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     throw new Error(body?.detail ?? `Request failed with status ${response.status}`);
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
   }
 
   return (await response.json()) as T;
@@ -678,3 +700,155 @@ export const fetchParentChildAttendance = (studentId: string) =>
   apiRequest<ParentAttendanceSummary>(`/parent/children/${studentId}/attendance`);
 export const fetchParentChildReports = (studentId: string) =>
   apiRequest<WeeklyReportItem[]>(`/parent/children/${studentId}/reports`);
+
+export interface NotificationItem {
+  id: string;
+  type: string;
+  title: string;
+  body: string;
+  channel: string;
+  payload: Record<string, unknown>;
+  is_read: boolean;
+  sent_at: string | null;
+  created_at: string;
+}
+
+export interface TopicDoubtItem {
+  id: string;
+  student_id: string;
+  student_name: string;
+  subject_id: string;
+  subject_name: string;
+  chapter_id: string;
+  chapter_title: string;
+  concept_id: string;
+  concept_title: string;
+  doubt_text: string;
+  status: 'open' | 'answered';
+  teacher_answer: string | null;
+  answered_by_teacher_id: string | null;
+  answered_by_teacher_name: string | null;
+  answered_at: string | null;
+  student_read_at: string | null;
+  created_at: string;
+}
+
+export const fetchMyNotifications = () => apiRequest<NotificationItem[]>('/notifications');
+export const markNotificationRead = (notificationId: string) =>
+  apiRequest<NotificationItem>(`/notifications/${notificationId}/read`, { method: 'POST' });
+
+export const sendTeacherReminder = (payload: {
+  student_id: string;
+  title: string;
+  message: string;
+  concept_id?: string;
+  notify_parent?: boolean;
+}) =>
+  apiRequest<NotificationItem>('/teacher/reminders', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const createStudentDoubt = (payload: { concept_id: string; doubt_text: string }) =>
+  apiRequest<TopicDoubtItem>('/student/doubts', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const fetchStudentDoubts = (conceptId?: string) =>
+  apiRequest<TopicDoubtItem[]>(
+    conceptId ? `/student/doubts?concept_id=${conceptId}` : '/student/doubts',
+  );
+
+export const markStudentDoubtRead = (doubtId: string) =>
+  apiRequest<TopicDoubtItem>(`/student/doubts/${doubtId}/read`, { method: 'POST' });
+
+export const fetchTeacherDoubts = (statusFilter?: 'open' | 'answered') =>
+  apiRequest<TopicDoubtItem[]>(
+    statusFilter ? `/teacher/doubts?status_filter=${statusFilter}` : '/teacher/doubts',
+  );
+
+export const answerTeacherDoubt = (doubtId: string, answerText: string) =>
+  apiRequest<TopicDoubtItem>(`/teacher/doubts/${doubtId}/answer`, {
+    method: 'POST',
+    body: JSON.stringify({ answer_text: answerText }),
+  });
+
+export interface AIDoubtMessageItem {
+  id: string;
+  session_id: string;
+  role: 'student' | 'assistant' | 'system';
+  message: string;
+  model: string | null;
+  token_usage: Record<string, number>;
+  status: string;
+  error_category: string | null;
+  created_at: string;
+}
+
+export interface AIDoubtSessionSummary {
+  id: string;
+  title: string;
+  subject_id: string;
+  subject_name: string;
+  chapter_id: string | null;
+  chapter_title: string | null;
+  concept_id: string | null;
+  concept_title: string | null;
+  message_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AIDoubtSessionDetail {
+  session: AIDoubtSessionSummary;
+  messages: AIDoubtMessageItem[];
+  suggested_prompts: string[];
+}
+
+export interface AIDoubtSendMessageResponse {
+  session_id: string;
+  session_title: string;
+  student_message: AIDoubtMessageItem;
+  assistant_message: AIDoubtMessageItem;
+  rate_limit_remaining: number;
+}
+
+export const createAIDoubtSession = (payload: {
+  subject_id: string;
+  chapter_id?: string | null;
+  concept_id?: string | null;
+  title?: string;
+}) =>
+  apiRequest<AIDoubtSessionDetail>('/student/ai-doubt/sessions', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const listAIDoubtSessions = () =>
+  apiRequest<AIDoubtSessionSummary[]>('/student/ai-doubt/sessions');
+
+export const getAIDoubtSession = (sessionId: string) =>
+  apiRequest<AIDoubtSessionDetail>(`/student/ai-doubt/sessions/${sessionId}`);
+
+export const sendAIDoubtMessage = (sessionId: string, message: string) =>
+  apiRequest<AIDoubtSendMessageResponse>(
+    `/student/ai-doubt/sessions/${sessionId}/messages`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ message }),
+    },
+    35000,
+  );
+
+export const deleteAIDoubtSession = (sessionId: string) =>
+  apiRequest<void>(`/student/ai-doubt/sessions/${sessionId}`, { method: 'DELETE' });
+
+export const escalateAIDoubtToTeacher = (
+  sessionId: string,
+  payload: { concept_id?: string | null; doubt_text: string },
+) =>
+  apiRequest<TopicDoubtItem>(`/student/ai-doubt/sessions/${sessionId}/escalate`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });

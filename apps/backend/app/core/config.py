@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     supabase_service_role_key: str = ""
     supabase_jwt_secret: str = ""
     supabase_jwt_audience: str = ""
+    supabase_allow_hs256: bool = False
 
     cors_origins: str = "http://localhost:5173,http://localhost:8081,http://localhost:19006"
 
@@ -25,6 +26,15 @@ class Settings(BaseSettings):
     mastery_strong_min: float = 80.0
     mastery_developing_min: float = 60.0
     mastery_improvement_min: float = 40.0
+
+    # Gemini AI integration (backend-only secrets)
+    gemini_api_key: str = ""
+    gemini_question_gen_api_key: str = ""
+    gemini_model: str = "gemini-3.1-flash-lite"
+    gemini_timeout_seconds: int = 25
+    ai_doubt_rate_limit_per_hour: int = 20
+    ai_doubt_max_context_messages: int = 12
+    ai_doubt_max_message_length: int = 1500
 
     model_config = SettingsConfigDict(
         env_file=".env",

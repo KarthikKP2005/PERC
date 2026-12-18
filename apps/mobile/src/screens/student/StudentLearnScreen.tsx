@@ -1,6 +1,6 @@
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { fetchStudentAcademic, type StudentAcademicBundle } from '../../api/client';
 import { EmptyState, ErrorState, LoadingState, ScreenContainer } from '../../components/StateViews';
@@ -11,12 +11,14 @@ export function StudentLearnScreen() {
   const [bundle, setBundle] = useState<StudentAcademicBundle | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const hasLoadedRef = useRef(false);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!hasLoadedRef.current) setLoading(true);
     setError(null);
     try {
       setBundle(await fetchStudentAcademic());
+      hasLoadedRef.current = true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load subjects.');
     } finally {
@@ -24,9 +26,11 @@ export function StudentLearnScreen() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load]),
+  );
 
   if (loading) return <LoadingState message="Loading assigned subjects..." />;
   if (error) {
@@ -41,7 +45,7 @@ export function StudentLearnScreen() {
       <ScreenContainer>
         <EmptyState
           title="No subjects assigned yet"
-          description="Your administrator will enroll you in CBSE Class 10 Mathematics and Science."
+          description="Your administrator will enroll you in your class subjects."
         />
       </ScreenContainer>
     );

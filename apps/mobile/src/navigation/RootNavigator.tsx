@@ -20,7 +20,7 @@ import { ParentAttendanceScreen } from '../screens/parent/ParentAttendanceScreen
 import { ParentOverviewScreen } from '../screens/parent/ParentOverviewScreen';
 import { ParentProgressScreen } from '../screens/parent/ParentProgressScreen';
 import { ParentReportsScreen } from '../screens/parent/ParentReportsScreen';
-import { StudentHomeScreen } from '../screens/student/StudentHomeScreen';
+import { HomeStackNavigator } from './HomeStackNavigator';
 import { LearnStackNavigator } from './LearnStackNavigator';
 import { PracticeStackNavigator } from './PracticeStackNavigator';
 import { ProgressStackNavigator } from './ProgressStackNavigator';
@@ -36,7 +36,7 @@ function StudentTabs() {
     <Tab.Navigator screenOptions={{ headerShown: false, tabBarActiveTintColor: '#2952e3' }}>
       <Tab.Screen
         name="Home"
-        component={StudentHomeScreen}
+        component={HomeStackNavigator}
         options={{ tabBarIcon: ({ color, size }) => <Home color={color} size={size} /> }}
       />
       <Tab.Screen

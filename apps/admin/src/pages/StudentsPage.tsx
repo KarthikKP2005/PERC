@@ -141,7 +141,10 @@ export function StudentsPage() {
           />
           <select
             value={classId}
-            onChange={(e) => setClassId(e.target.value)}
+            onChange={(e) => {
+              setClassId(e.target.value);
+              setSelectedSubjects([]);
+            }}
             className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
             required
           >
@@ -174,18 +177,22 @@ export function StudentsPage() {
 
         <div className="flex flex-wrap items-center gap-3">
           <span className="text-xs font-semibold text-slate-600">Assign Subjects:</span>
-          {subjects
-            .filter((s) => !classId || s.class_id === classId)
-            .map((s) => (
-              <label key={s.id} className="flex items-center gap-1.5 text-xs text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={selectedSubjects.includes(s.id)}
-                  onChange={() => toggleSubject(s.id)}
-                />
-                <span>{s.name}</span>
-              </label>
-            ))}
+          {subjects.filter((s) => !classId || s.class_id === classId).length === 0 ? (
+            <span className="text-xs text-slate-400">No subjects created for this class yet.</span>
+          ) : (
+            subjects
+              .filter((s) => !classId || s.class_id === classId)
+              .map((s) => (
+                <label key={s.id} className="flex items-center gap-1.5 text-xs text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={selectedSubjects.includes(s.id)}
+                    onChange={() => toggleSubject(s.id)}
+                  />
+                  <span>{s.name}</span>
+                </label>
+              ))
+          )}
         </div>
 
         <button
@@ -225,30 +232,32 @@ export function StudentsPage() {
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex flex-wrap gap-1">
-                      {subjects.map((sub) => {
-                        const assigned = st.subject_ids.includes(sub.id);
-                        return (
-                          <button
-                            key={sub.id}
-                            type="button"
-                            disabled={assigned}
-                            onClick={() =>
-                              void mapStudentSubject({
-                                student_id: st.student_id,
-                                subject_id: sub.id,
-                                academic_year: st.academic_year,
-                              }).then(load)
-                            }
-                            className={`rounded px-2 py-0.5 text-xs ${
-                              assigned
-                                ? 'bg-brand-50 font-medium text-brand-700'
-                                : 'border border-dashed border-slate-300 text-slate-400 hover:text-slate-700'
-                            }`}
-                          >
-                            {assigned ? sub.code : `+ ${sub.code}`}
-                          </button>
-                        );
-                      })}
+                      {subjects
+                        .filter((sub) => !st.class_id || sub.class_id === st.class_id)
+                        .map((sub) => {
+                          const assigned = st.subject_ids.includes(sub.id);
+                          return (
+                            <button
+                              key={sub.id}
+                              type="button"
+                              disabled={assigned}
+                              onClick={() =>
+                                void mapStudentSubject({
+                                  student_id: st.student_id,
+                                  subject_id: sub.id,
+                                  academic_year: st.academic_year,
+                                }).then(load)
+                              }
+                              className={`rounded px-2 py-0.5 text-xs ${
+                                assigned
+                                  ? 'bg-brand-50 font-medium text-brand-700'
+                                  : 'border border-dashed border-slate-300 text-slate-400 hover:text-slate-700'
+                              }`}
+                            >
+                              {assigned ? sub.code : `+ ${sub.code}`}
+                            </button>
+                          );
+                        })}
                     </div>
                   </td>
                   <td className="px-4 py-3">

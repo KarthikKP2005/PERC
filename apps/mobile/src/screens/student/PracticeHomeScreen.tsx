@@ -1,6 +1,6 @@
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import {
   fetchStudentAcademic,
@@ -22,9 +22,10 @@ export function PracticeHomeScreen() {
   const [difficulty, setDifficulty] = useState<'all' | 'easy' | 'medium' | 'hard'>('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const hasLoadedRef = useRef(false);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!hasLoadedRef.current) setLoading(true);
     setError(null);
     try {
       const [acad, testList] = await Promise.all([fetchStudentAcademic(), fetchStudentTests()]);
@@ -39,6 +40,7 @@ export function PracticeHomeScreen() {
         map[d.chapter.id] = d.concepts;
       });
       setConceptsByChapter(map);
+      hasLoadedRef.current = true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load practice and tests.');
     } finally {
@@ -46,9 +48,11 @@ export function PracticeHomeScreen() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load]),
+  );
 
   if (loading) return <LoadingState message="Loading Practice Arena & Tests..." />;
   if (error) {
@@ -115,44 +119,69 @@ export function PracticeHomeScreen() {
             ))}
           </View>
 
-          {!academic || academic.chapters.length === 0 ? (
+          {!academic || academic.subjects.length === 0 ? (
             <EmptyState
-              title="No practice concepts available"
+              title="No enrolled subjects available"
               description="Enrolled subjects and published chapters will appear here."
             />
           ) : (
-            academic.chapters.map((ch) => {
-              const concepts = conceptsByChapter[ch.id] ?? [];
+            academic.subjects.map((subj) => {
+              const subjChapters = academic.chapters.filter((ch) => ch.subject_id === subj.id);
               return (
-                <View key={ch.id} className="mb-4">
-                  <Text className="mb-2 text-sm font-bold text-slate-900">
-                    Ch {ch.chapter_number}: {ch.title}
+                <View key={subj.id} className="mb-5">
+                  <Text className="mb-2 text-base font-bold text-brand-700">
+                    {subj.name} ({subj.code})
                   </Text>
-                  {concepts.map((c) => (
-                    <Pressable
-                      key={c.id}
-                      onPress={() =>
-                        navigation.navigate('PracticeSession', {
-                          conceptId: c.id,
-                          conceptTitle: c.title,
-                          difficulty,
-                        })
-                      }
-                      className="mb-2 flex-row items-center justify-between rounded-2xl border border-slate-200 bg-white p-4 active:opacity-80"
-                    >
-                      <View className="flex-1 pr-2">
-                        <Text className="text-sm font-semibold text-slate-900">
-                          {c.order_index}. {c.title}
-                        </Text>
-                        {c.syllabus_status === 'enrichment' ? (
-                          <Text className="mt-0.5 text-[11px] text-amber-700">
-                            Optional Enrichment
+                  {subjChapters.length === 0 ? (
+                    <EmptyState
+                      title={`No published chapters in ${subj.name}`}
+                      description="Practice concepts appear once chapters and concepts are published."
+                    />
+                  ) : (
+                    subjChapters.map((ch) => {
+                      const concepts = conceptsByChapter[ch.id] ?? [];
+                      return (
+                        <View key={ch.id} className="mb-4">
+                          <Text className="mb-2 text-sm font-bold text-slate-900">
+                            Ch {ch.chapter_number}: {ch.title}
                           </Text>
-                        ) : null}
-                      </View>
-                      <Text className="text-xs font-semibold text-brand-600">Practice →</Text>
-                    </Pressable>
-                  ))}
+                          {concepts.length === 0 ? (
+                            <Text className="mb-2 text-xs text-slate-500">
+                              No concepts added to this chapter yet.
+                            </Text>
+                          ) : (
+                            concepts.map((c) => (
+                              <Pressable
+                                key={c.id}
+                                onPress={() =>
+                                  navigation.navigate('PracticeSession', {
+                                    conceptId: c.id,
+                                    conceptTitle: c.title,
+                                    difficulty,
+                                  })
+                                }
+                                className="mb-2 flex-row items-center justify-between rounded-2xl border border-slate-200 bg-white p-4 active:opacity-80"
+                              >
+                                <View className="flex-1 pr-2">
+                                  <Text className="text-sm font-semibold text-slate-900">
+                                    {c.order_index}. {c.title}
+                                  </Text>
+                                  {c.syllabus_status === 'enrichment' ? (
+                                    <Text className="mt-0.5 text-[11px] text-amber-700">
+                                      Optional Enrichment
+                                    </Text>
+                                  ) : null}
+                                </View>
+                                <Text className="text-xs font-semibold text-brand-600">
+                                  Practice →
+                                </Text>
+                              </Pressable>
+                            ))
+                          )}
+                        </View>
+                      );
+                    })
+                  )}
                 </View>
               );
             })

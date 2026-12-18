@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Pressable, Text, TextInput, View } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
+import { useCallback, useRef, useState } from 'react';
+import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import {
   fetchTeacherAcademic,
   toggleConceptTeachingStatus,
@@ -10,17 +11,24 @@ import { EmptyState, ErrorState, LoadingState, ScreenContainer } from '../../com
 
 export function TeacherAcademicScreen() {
   const [bundle, setBundle] = useState<TeacherAcademicBundle | null>(null);
+  const [selectedNoteChapterId, setSelectedNoteChapterId] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [materialTitle, setMaterialTitle] = useState('');
   const [materialBody, setMaterialBody] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const hasLoadedRef = useRef(false);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!hasLoadedRef.current) setLoading(true);
     setError(null);
     try {
-      setBundle(await fetchTeacherAcademic());
+      const nextBundle = await fetchTeacherAcademic();
+      setBundle(nextBundle);
+      setSelectedNoteChapterId((prev) =>
+        nextBundle.chapters.some((ch) => ch.id === prev) ? prev : nextBundle.chapters[0]?.id ?? '',
+      );
+      hasLoadedRef.current = true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load assigned academic content.');
     } finally {
@@ -28,9 +36,11 @@ export function TeacherAcademicScreen() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load]),
+  );
 
   const handleMarkTaught = async (conceptId: string, classId: string, current: boolean | null) => {
     try {
@@ -84,7 +94,8 @@ export function TeacherAcademicScreen() {
     );
   }
 
-  const firstChapter = bundle.chapters[0];
+  const activeChapter =
+    bundle.chapters.find((ch) => ch.id === selectedNoteChapterId) ?? bundle.chapters[0];
 
   return (
     <ScreenContainer>
@@ -102,7 +113,13 @@ export function TeacherAcademicScreen() {
             <Text className="mb-2 text-base font-bold text-brand-700">
               {subj.name} ({subj.code})
             </Text>
-            {subjChapters.map((ch) => {
+            {subjChapters.length === 0 ? (
+              <EmptyState
+                title={`No chapters in ${subj.name} yet`}
+                description="Chapters added by your administrator for this subject will appear here."
+              />
+            ) : (
+              subjChapters.map((ch) => {
               const chConcepts = bundle.concepts.filter((c) => c.chapter_id === ch.id);
               return (
                 <View
@@ -147,16 +164,42 @@ export function TeacherAcademicScreen() {
                   </View>
                 </View>
               );
-            })}
+              })
+            )}
           </View>
         );
       })}
 
-      {firstChapter ? (
+      {activeChapter ? (
         <View className="mb-4 rounded-2xl border border-slate-200 bg-white p-4">
           <Text className="text-sm font-bold text-slate-900">
-            Add Quick Note to {firstChapter.title}
+            Add Quick Note to {activeChapter.title}
           </Text>
+          {bundle.chapters.length > 1 ? (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mt-2">
+              {bundle.chapters.map((ch) => {
+                const subj = bundle.subjects.find((s) => s.id === ch.subject_id);
+                const selected = activeChapter.id === ch.id;
+                return (
+                  <Pressable
+                    key={ch.id}
+                    onPress={() => setSelectedNoteChapterId(ch.id)}
+                    className={`mr-2 rounded-full border px-3 py-1 ${
+                      selected ? 'border-brand-600 bg-brand-600' : 'border-slate-200 bg-slate-50'
+                    }`}
+                  >
+                    <Text
+                      className={`text-[11px] font-semibold ${
+                        selected ? 'text-white' : 'text-slate-700'
+                      }`}
+                    >
+                      {subj ? `${subj.code}: ` : ''}Ch {ch.chapter_number}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          ) : null}
           <TextInput
             value={materialTitle}
             onChangeText={setMaterialTitle}
@@ -172,7 +215,7 @@ export function TeacherAcademicScreen() {
           />
           <Pressable
             disabled={submitting}
-            onPress={() => void handleAddNote(firstChapter.id)}
+            onPress={() => void handleAddNote(activeChapter.id)}
             className="mt-3 items-center rounded-xl bg-brand-600 py-2.5"
           >
             <Text className="text-xs font-semibold text-white">

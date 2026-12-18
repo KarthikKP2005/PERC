@@ -27,10 +27,13 @@ from app.models import (
     User,
 )
 from app.schemas.assessment import (
+    AIQuestionGenerateIn,
+    AIQuestionGenerateOut,
     AnswerEvaluationOut,
     PracticeAnswerIn,
     PracticeFeedbackOut,
     QuestionCreate,
+    QuestionOptionIn,
     QuestionOptionPublicOut,
     QuestionOptionStaffOut,
     QuestionPublicOut,
@@ -44,6 +47,7 @@ from app.schemas.assessment import (
     TestOut,
     TestSubmitIn,
 )
+from app.services.gemini_service import AIQuestionGenerator, GeminiProviderError
 
 
 def _utcnow() -> datetime:
@@ -107,9 +111,17 @@ def _serialize_staff_question(db: Session, q: Question) -> QuestionStaffOut:
             .order_by(QuestionOption.order_index.asc())
         ).all()
     )
+    subj_row = db.execute(
+        select(Subject.id, Subject.name)
+        .join(Chapter, Chapter.subject_id == Subject.id)
+        .join(Concept, Concept.chapter_id == Chapter.id)
+        .where(Concept.id == q.concept_id)
+    ).first()
     return QuestionStaffOut(
         id=q.id,
         concept_id=q.concept_id,
+        subject_id=subj_row[0] if subj_row else None,
+        subject_name=subj_row[1] if subj_row else None,
         question_type=q.question_type,  # type: ignore[arg-type]
         difficulty=q.difficulty,  # type: ignore[arg-type]
         prompt=q.prompt,
@@ -195,6 +207,134 @@ def list_questions_admin(
     return [_serialize_staff_question(db, q) for q in db.scalars(stmt).all()]
 
 
+def generate_ai_questions_admin(
+    db: Session,
+    payload: AIQuestionGenerateIn,
+    generator: AIQuestionGenerator,
+) -> AIQuestionGenerateOut:
+    """Admin-only AI question generator producing questions, options, and short solutions."""
+    concept = _get_or_404(db, Concept, payload.concept_id, "Concept")
+    chapter = _get_or_404(db, Chapter, concept.chapter_id, "Chapter")
+    subject = _get_or_404(db, Subject, chapter.subject_id, "Subject")
+
+    grounding_parts = [
+        f"Concept: {concept.title}",
+        f"Simple Explanation: {concept.simple_explanation[:600]}",
+    ]
+    if concept.quick_revision_notes:
+        grounding_parts.append(f"Quick Notes: {concept.quick_revision_notes[:400]}")
+    if concept.formulas_definitions:
+        grounding_parts.append(f"Formulas/Definitions: {concept.formulas_definitions[:5]}")
+
+    try:
+        gen_res = generator.generate_questions(
+            subject_name=subject.name,
+            chapter_title=chapter.title,
+            concept_title=concept.title,
+            grounding_text="\n".join(grounding_parts),
+            question_type=payload.question_type,
+            difficulty=payload.difficulty,
+            count=payload.count,
+        )
+    except GeminiProviderError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    saved_items: List[QuestionStaffOut] = []
+    for raw_q in gen_res.questions:
+        prompt_text = str(raw_q.get("prompt") or "").strip()
+        short_solution = str(raw_q.get("short_solution") or "").strip()
+        marks_val = float(raw_q.get("marks") or (1.0 if payload.question_type == "mcq" else 2.0))
+        if len(prompt_text) < 5:
+            continue
+
+        options_in: List[QuestionOptionIn] = []
+        correct_answer: dict = {}
+        if payload.question_type == "mcq":
+            raw_opts = list(raw_q.get("options") or [])
+            if len(raw_opts) < 2:
+                continue
+            has_correct = any(bool(o.get("is_correct")) for o in raw_opts)
+            correct_assigned = False
+            for idx, opt in enumerate(raw_opts[:4], start=1):
+                label = str(opt.get("option_label") or chr(64 + idx)).strip()[:10]
+                text = str(opt.get("option_text") or "").strip() or f"Option {label}"
+                is_corr = bool(opt.get("is_correct"))
+                if not has_correct and idx == 1:
+                    is_corr = True
+                if is_corr and correct_assigned:
+                    is_corr = False
+                if is_corr:
+                    correct_assigned = True
+                    correct_answer = {"option": label}
+                options_in.append(
+                    QuestionOptionIn(
+                        option_label=label,
+                        option_text=text,
+                        is_correct=is_corr,
+                        order_index=idx,
+                    )
+                )
+        elif payload.question_type == "numerical":
+            num_val = raw_q.get("numeric_answer")
+            if num_val is None:
+                continue
+            correct_answer = {"value": float(num_val)}
+
+        q_create = QuestionCreate(
+            concept_id=concept.id,
+            question_type=payload.question_type,
+            difficulty=payload.difficulty,
+            prompt=prompt_text,
+            correct_answer=correct_answer,
+            numeric_tolerance=0.01 if payload.question_type == "numerical" else None,
+            explanation=short_solution or "Step-by-step solution provided by PERC AI Question Generator.",
+            marks=max(0.5, marks_val),
+            options=options_in,
+        )
+        if payload.save_to_bank:
+            saved_items.append(create_question(db, q_create))
+        else:
+            now_dt = _utcnow()
+            saved_items.append(
+                QuestionStaffOut(
+                    id=uuid.uuid4(),
+                    concept_id=concept.id,
+                    question_type=q_create.question_type,
+                    difficulty=q_create.difficulty,
+                    prompt=q_create.prompt,
+                    correct_answer=q_create.correct_answer,
+                    numeric_tolerance=q_create.numeric_tolerance,
+                    explanation=q_create.explanation,
+                    marks=q_create.marks,
+                    is_active=True,
+                    options=[
+                        QuestionOptionStaffOut(
+                            id=uuid.uuid4(),
+                            option_label=o.option_label,
+                            option_text=o.option_text,
+                            order_index=o.order_index,
+                            is_correct=o.is_correct,
+                        )
+                        for o in q_create.options
+                    ],
+                )
+            )
+
+    if not saved_items:
+        raise HTTPException(
+            status_code=502,
+            detail="AI output did not produce valid questions for this type. Please retry.",
+        )
+
+    return AIQuestionGenerateOut(
+        questions_generated=len(saved_items),
+        questions_saved=len(saved_items) if payload.save_to_bank else 0,
+        model=gen_res.model,
+        token_usage=gen_res.token_usage,
+        items=saved_items,
+    )
+
+
 def list_questions_teacher(
     db: Session,
     user: User,
@@ -213,7 +353,12 @@ def list_questions_teacher(
         select(Question)
         .join(Concept, Question.concept_id == Concept.id)
         .join(Chapter, Concept.chapter_id == Chapter.id)
-        .where(Question.is_active.is_(True), Chapter.subject_id.in_(target_subjects))
+        .where(
+            Question.is_active.is_(True),
+            Concept.is_active.is_(True),
+            Chapter.is_active.is_(True),
+            Chapter.subject_id.in_(target_subjects),
+        )
         .order_by(Question.created_at.desc())
     )
     if concept_id:
@@ -437,10 +582,12 @@ def create_test_teacher(db: Session, user: User, payload: TestCreate) -> TestOut
         )
     db.commit()
     db.refresh(test)
+    subj = _get_or_404(db, Subject, test.subject_id, "Subject")
     return TestOut(
         id=test.id,
         teacher_id=test.teacher_id,
         subject_id=test.subject_id,
+        subject_name=subj.name,
         chapter_id=test.chapter_id,
         title=test.title,
         test_type=test.test_type,  # type: ignore[arg-type]
@@ -455,15 +602,21 @@ def create_test_teacher(db: Session, user: User, payload: TestCreate) -> TestOut
 
 def list_tests_teacher(db: Session, user: User) -> List[TestOut]:
     tp = _require_teacher(db, user)
-    tests = list(db.scalars(select(Test).where(Test.teacher_id == tp.id).order_by(Test.created_at.desc())).all())
+    rows = db.execute(
+        select(Test, Subject.name)
+        .join(Subject, Test.subject_id == Subject.id)
+        .where(Test.teacher_id == tp.id)
+        .order_by(Test.created_at.desc())
+    ).all()
     results: List[TestOut] = []
-    for t in tests:
+    for t, subj_name in rows:
         q_count = db.scalar(select(func.count(TestQuestion.id)).where(TestQuestion.test_id == t.id)) or 0
         results.append(
             TestOut(
                 id=t.id,
                 teacher_id=t.teacher_id,
                 subject_id=t.subject_id,
+                subject_name=subj_name,
                 chapter_id=t.chapter_id,
                 title=t.title,
                 test_type=t.test_type,  # type: ignore[arg-type]

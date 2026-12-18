@@ -1,6 +1,6 @@
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import {
   fetchTeacherInterventions,
@@ -18,9 +18,10 @@ export function TeacherStudentsScreen() {
   const [interventions, setInterventions] = useState<InterventionItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const hasLoadedRef = useRef(false);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!hasLoadedRef.current) setLoading(true);
     setError(null);
     try {
       const [sList, ivList] = await Promise.all([
@@ -29,6 +30,7 @@ export function TeacherStudentsScreen() {
       ]);
       setStudents(sList);
       setInterventions(ivList);
+      hasLoadedRef.current = true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load assigned students.');
     } finally {
@@ -36,9 +38,11 @@ export function TeacherStudentsScreen() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load]),
+  );
 
   if (loading) return <LoadingState message="Loading assigned students..." />;
   if (error) {

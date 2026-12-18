@@ -20,14 +20,25 @@ export interface UpcomingExam {
   subject_name: string | null;
 }
 
+export interface AdminSubjectSummary {
+  subject_id: string;
+  name: string;
+  code: string;
+  class_name: string | null;
+  chapters_count: number;
+  enrolled_students_count: number;
+}
+
 export interface AdminOverview {
   total_students: number;
   total_teachers: number;
   active_batches: number;
+  active_subjects_count?: number;
   attendance_pct: number | null;
   overall_performance_pct: number | null;
   interventions_pending: number;
   upcoming_examinations: UpcomingExam[];
+  subject_summaries?: AdminSubjectSummary[];
 }
 
 export interface SchoolClass {
@@ -378,9 +389,21 @@ export interface AdminStudentAttention {
   overall_accuracy_pct: number | null;
 }
 
+export interface AdminSubjectAnalytics {
+  subject_id: string;
+  subject_name: string;
+  subject_code: string;
+  class_name: string | null;
+  chapters_count: number;
+  concepts_count: number;
+  enrolled_students_count: number;
+  avg_accuracy_pct: number | null;
+}
+
 export interface AdminAnalyticsOverview {
   concept_analytics: AdminConceptAnalytics[];
   students_requiring_attention: AdminStudentAttention[];
+  subject_analytics?: AdminSubjectAnalytics[];
 }
 
 export const fetchAdminAnalyticsOverview = () =>
@@ -426,4 +449,79 @@ export const generateWeeklyReports = () =>
 export const triggerExamReminders = () =>
   apiRequest<{ reminders_dispatched: number }>('/admin/automation/exam-reminders?days_ahead=7', {
     method: 'POST',
+  });
+
+export interface TopicDoubtRecord {
+  id: string;
+  student_id: string;
+  student_name: string;
+  subject_id: string;
+  subject_name: string;
+  chapter_id: string;
+  chapter_title: string;
+  concept_id: string;
+  concept_title: string;
+  doubt_text: string;
+  status: 'open' | 'answered';
+  teacher_answer: string | null;
+  answered_by_teacher_id: string | null;
+  answered_by_teacher_name: string | null;
+  answered_at: string | null;
+  created_at: string;
+}
+
+export const fetchAdminDoubts = () => apiRequest<TopicDoubtRecord[]>('/admin/doubts');
+
+export interface AdminAISubjectUsage {
+  subject_id: string;
+  subject_name: string;
+  sessions_count: number;
+  messages_count: number;
+}
+
+export interface AdminAIChapterUsage {
+  chapter_id: string | null;
+  chapter_title: string;
+  subject_name: string;
+  sessions_count: number;
+  messages_count: number;
+}
+
+export interface AdminAIAnalytics {
+  total_sessions: number;
+  total_messages: number;
+  student_messages: number;
+  assistant_messages: number;
+  api_errors_count: number;
+  quota_failures_count: number;
+  error_breakdown: Record<string, number>;
+  total_prompt_tokens: number;
+  total_candidates_tokens: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+  usage_by_subject: AdminAISubjectUsage[];
+  usage_by_chapter: AdminAIChapterUsage[];
+}
+
+export const fetchAdminAIAnalytics = () =>
+  apiRequest<AdminAIAnalytics>('/admin/ai-doubt/analytics');
+
+export interface AIQuestionGenerateResult {
+  questions_generated: number;
+  questions_saved: number;
+  model: string;
+  token_usage: Record<string, number>;
+  items: QuestionRecord[];
+}
+
+export const generateAIQuestions = (payload: {
+  concept_id: string;
+  question_type: 'mcq' | 'numerical' | 'subjective';
+  difficulty: 'easy' | 'medium' | 'hard';
+  count: number;
+  save_to_bank?: boolean;
+}) =>
+  apiRequest<AIQuestionGenerateResult>('/admin/questions/ai-generate', {
+    method: 'POST',
+    body: JSON.stringify(payload),
   });

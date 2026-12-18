@@ -1,4 +1,6 @@
 from app.models.core import (
+    AIDoubtMessage,
+    AIDoubtSession,
     AcademicCalendar,
     Assignment,
     Attendance,
@@ -25,11 +27,14 @@ from app.models.core import (
     Test,
     TestAttempt,
     TestQuestion,
+    TopicDoubt,
     User,
     WeeklyReport,
 )
 
 __all__ = [
+    "AIDoubtMessage",
+    "AIDoubtSession",
     "AcademicCalendar",
     "Assignment",
     "Attendance",
@@ -56,6 +61,7 @@ __all__ = [
     "Test",
     "TestAttempt",
     "TestQuestion",
+    "TopicDoubt",
     "User",
     "WeeklyReport",
 ]

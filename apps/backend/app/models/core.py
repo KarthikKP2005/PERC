@@ -15,12 +15,14 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY as PG_ARRAY, JSONB, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
 
 JSONType = JSON().with_variant(JSONB(), "postgresql")
+TextArrayType = JSON().with_variant(PG_ARRAY(Text()), "postgresql")
+UUIDArrayType = JSON().with_variant(PG_ARRAY(PG_UUID(as_uuid=False)), "postgresql")
 
 
 def utcnow() -> datetime:
@@ -76,7 +78,7 @@ class TeacherProfile(Base, TimestampMixin):
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.id"), unique=True, nullable=False)
     employee_code: Mapped[Optional[str]] = mapped_column(String(50), unique=True, nullable=True)
-    subject_expertise: Mapped[list[str]] = mapped_column(JSONType, default=list, nullable=False)
+    subject_expertise: Mapped[list[str]] = mapped_column(TextArrayType, default=list, nullable=False)
     qualification: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
     user: Mapped["User"] = relationship("User")
@@ -338,7 +340,7 @@ class RevisionSchedule(Base, TimestampMixin):
     scheduled_for: Mapped[date] = mapped_column(Date, nullable=False)
     priority: Mapped[str] = mapped_column(String(16), default="medium", nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)
-    recommended_question_ids: Mapped[list[Any]] = mapped_column(JSONType, default=list, nullable=False)
+    recommended_question_ids: Mapped[list[Any]] = mapped_column(UUIDArrayType, default=list, nullable=False)
 
 
 class Notification(Base, TimestampMixin):
@@ -403,7 +405,56 @@ class TeacherIntervention(Base, TimestampMixin):
     teacher_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("teacher_profiles.id"), nullable=False)
     student_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("student_profiles.id"), nullable=False)
     trigger_reason: Mapped[str] = mapped_column(Text, nullable=False)
-    weak_concept_ids: Mapped[list[Any]] = mapped_column(JSONType, default=list, nullable=False)
+    weak_concept_ids: Mapped[list[Any]] = mapped_column(UUIDArrayType, default=list, nullable=False)
     recommended_action: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="pending_review", nullable=False)
     approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class TopicDoubt(Base, TimestampMixin):
+    __tablename__ = "topic_doubts"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    student_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("student_profiles.id"), nullable=False)
+    subject_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("subjects.id"), nullable=False)
+    chapter_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("chapters.id"), nullable=False)
+    concept_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("concepts.id"), nullable=False)
+    doubt_text: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="open", nullable=False)
+    teacher_answer: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    answered_by_teacher_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("teacher_profiles.id"), nullable=True
+    )
+    answered_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    student_read_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AIDoubtSession(Base, TimestampMixin):
+    __tablename__ = "ai_doubt_sessions"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    student_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("student_profiles.id"), nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    subject_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("subjects.id"), nullable=False)
+    chapter_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("chapters.id"), nullable=True
+    )
+    concept_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("concepts.id"), nullable=True
+    )
+
+
+class AIDoubtMessage(Base):
+    __tablename__ = "ai_doubt_messages"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("ai_doubt_sessions.id", ondelete="CASCADE"), nullable=False
+    )
+    role: Mapped[str] = mapped_column(String(20), nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    model: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    token_usage: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="ok", nullable=False)
+    error_category: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

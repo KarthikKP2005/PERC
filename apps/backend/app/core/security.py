@@ -33,9 +33,17 @@ def decode_supabase_jwt(token: str, settings: Settings) -> dict:
     alg = header.get("alg", "HS256")
     decode_options = {"verify_aud": bool(settings.supabase_jwt_audience)}
     audience: Optional[str] = settings.supabase_jwt_audience or None
+    expected_issuer: Optional[str] = (
+        f"{settings.supabase_url.rstrip('/')}/auth/v1" if settings.supabase_url else None
+    )
 
     try:
         if alg.startswith("HS"):
+            if settings.supabase_url and not settings.supabase_allow_hs256:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="HS256 tokens are disabled when JWKS verification is active.",
+                )
             if not settings.supabase_jwt_secret:
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -46,17 +54,20 @@ def decode_supabase_jwt(token: str, settings: Settings) -> dict:
                 settings.supabase_jwt_secret,
                 algorithms=["HS256"],
                 audience=audience,
+                issuer=expected_issuer,
                 options=decode_options,
             )
 
         if alg in ("RS256", "ES256") and settings.supabase_url:
-            jwks_url = f"{settings.supabase_url.rstrip('/')}/auth/v1/.well-known/jwks.json"
+            base_url = settings.supabase_url.rstrip("/")
+            jwks_url = f"{base_url}/auth/v1/.well-known/jwks.json"
             signing_key = _get_jwks_client(jwks_url).get_signing_key_from_jwt(token)
             return jwt.decode(
                 token,
                 signing_key.key,
                 algorithms=[alg],
                 audience=audience,
+                issuer=expected_issuer,
                 options=decode_options,
             )
 
