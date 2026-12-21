@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     mastery_strong_min: float = 80.0
     mastery_developing_min: float = 60.0
     mastery_improvement_min: float = 40.0
+    chapter_mastery_passing_pct: float = 80.0
 
     # Gemini AI integration (backend-only secrets)
     gemini_api_key: str = ""

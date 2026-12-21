@@ -9,6 +9,7 @@ import {
   fetchStudentOverview,
   markNotificationRead,
   markStudentDoubtRead,
+  sendStudentDoubtMessage,
   type NotificationItem,
   type StudentOverview,
   type TopicDoubtItem,
@@ -21,12 +22,16 @@ import {
   MetricCard,
   ScreenContainer,
 } from '../../components/StateViews';
+import { TopicDoubtThreadCard } from '../../components/TopicDoubtThreadCard';
 
 export function StudentHomeScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<HomeStackParamList>>();
   const [data, setData] = useState<StudentOverview | null>(null);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [doubts, setDoubts] = useState<TopicDoubtItem[]>([]);
+  const [doubtDrafts, setDoubtDrafts] = useState<Record<string, string>>({});
+  const [doubtNotice, setDoubtNotice] = useState<string | null>(null);
+  const [doubtSubmitting, setDoubtSubmitting] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const hasLoadedRef = useRef(false);
@@ -72,6 +77,26 @@ export function StudentHomeScreen() {
       setDoubts((prev) => prev.map((d) => (d.id === doubtId ? updated : d)));
     } catch {
       // ignore transient error
+    }
+  };
+
+  const handleSendDoubtFollowUp = async (doubtId: string) => {
+    const draft = (doubtDrafts[doubtId] ?? '').trim();
+    if (!draft) {
+      setDoubtNotice('Enter a follow-up message before sending.');
+      return;
+    }
+    setDoubtSubmitting(true);
+    setDoubtNotice(null);
+    try {
+      const updated = await sendStudentDoubtMessage(doubtId, draft);
+      setDoubts((prev) => prev.map((d) => (d.id === doubtId ? updated : d)));
+      setDoubtDrafts((prev) => ({ ...prev, [doubtId]: '' }));
+      setDoubtNotice('Follow-up sent to your teacher.');
+    } catch (err) {
+      setDoubtNotice(err instanceof Error ? err.message : 'Unable to send follow-up.');
+    } finally {
+      setDoubtSubmitting(false);
     }
   };
 
@@ -149,47 +174,25 @@ export function StudentHomeScreen() {
         <Text className="mb-2 text-sm font-bold text-slate-900">
           Doubt Clearance ({doubts.length})
         </Text>
+        {doubtNotice ? (
+          <Text className="mb-2 text-xs font-medium text-brand-700">{doubtNotice}</Text>
+        ) : null}
         {doubts.length === 0 ? (
           <Text className="text-xs text-slate-500">
             Have a doubt on a topic? Open any concept in Learn and tap the Doubts tab to ask your teacher.
           </Text>
         ) : (
           doubts.slice(0, 4).map((d) => (
-            <View key={d.id} className="mt-2 rounded-xl border border-slate-100 bg-slate-50 p-3">
-              <View className="flex-row items-center justify-between gap-2">
-                <Text className="flex-1 text-xs font-bold text-slate-900">{d.concept_title}</Text>
-                <Text
-                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
-                    d.status === 'answered'
-                      ? 'bg-emerald-100 text-emerald-800'
-                      : 'bg-amber-100 text-amber-800'
-                  }`}
-                >
-                  {d.status}
-                </Text>
-              </View>
-              <Text className="mt-1 text-xs text-slate-700">Doubt: {d.doubt_text}</Text>
-              {d.teacher_answer ? (
-                <View className="mt-1.5 rounded-lg bg-emerald-50 p-2">
-                  <Text className="text-xs text-emerald-900">
-                    Teacher Answer ({d.answered_by_teacher_name ?? 'Teacher'}): {d.teacher_answer}
-                  </Text>
-                  <View className="mt-1.5 flex-row items-center justify-between">
-                    <Text className="text-[10px] text-emerald-700">
-                      {d.student_read_at ? 'Marked read • auto-clears in 3h' : 'Auto-clears 3h after reply'}
-                    </Text>
-                    {!d.student_read_at ? (
-                      <Pressable
-                        onPress={() => void handleMarkDoubtRead(d.id)}
-                        className="rounded bg-emerald-700 px-2 py-0.5"
-                      >
-                        <Text className="text-[10px] font-semibold text-white">Mark Read</Text>
-                      </Pressable>
-                    ) : null}
-                  </View>
-                </View>
-              ) : null}
-            </View>
+            <TopicDoubtThreadCard
+              key={d.id}
+              doubt={d}
+              viewerRole="student"
+              draftText={doubtDrafts[d.id] ?? ''}
+              onChangeDraft={(txt) => setDoubtDrafts((prev) => ({ ...prev, [d.id]: txt }))}
+              onSendMessage={() => void handleSendDoubtFollowUp(d.id)}
+              submitting={doubtSubmitting}
+              onMarkRead={() => void handleMarkDoubtRead(d.id)}
+            />
           ))
         )}
       </View>

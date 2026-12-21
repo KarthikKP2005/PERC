@@ -20,7 +20,7 @@ import type { TeacherStudentsStackParamList } from '../../navigation/TeacherStud
 type Props = NativeStackScreenProps<TeacherStudentsStackParamList, 'StudentDetail'>;
 
 export function TeacherStudentDetailScreen({ route }: Props) {
-  const { studentId, studentName } = route.params;
+  const { studentId, studentName, boardDisplay } = route.params;
   const [analytics, setAnalytics] = useState<TeacherStudentAnalytics | null>(null);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [interventions, setInterventions] = useState<InterventionItem[]>([]);
@@ -142,7 +142,7 @@ export function TeacherStudentDetailScreen({ route }: Props) {
     <ScreenContainer>
       <Text className="text-xl font-bold text-slate-900">{studentName}</Text>
       <Text className="mb-4 mt-1 text-xs text-slate-500">
-        Individual Performance, Attendance & Auditable Interventions
+        {boardDisplay ? `Board: ${boardDisplay} • ` : ''}Individual Performance, Attendance & Auditable Interventions
       </Text>
 
       {notice ? (

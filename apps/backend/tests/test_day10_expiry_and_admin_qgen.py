@@ -211,16 +211,17 @@ def test_doubt_3hour_expiry_after_reply_or_mark_read(day10_env):
         notif.updated_at = expired_ts
         db.commit()
 
-    # d1 disappears from both Student & Teacher dashboards and from DB; d2 (<3h) remains
+    # d1 disappears from both Student & Teacher active queues (<3h d2 remains); d1 row is soft-expired, not deleted
     stu_doubts = client.get("/api/v1/student/doubts", headers=student_hdr).json()
     tea_doubts = client.get("/api/v1/teacher/doubts", headers=teacher_hdr).json()
     assert [x["id"] for x in stu_doubts] == [d2["id"]]
     assert [x["id"] for x in tea_doubts] == [d2["id"]]
     assert not any(n["type"] == "doubt_answered" for n in client.get("/api/v1/notifications", headers=student_hdr).json())
 
-    # Age d2 student_read_at past 3 hours -> disappears from both dashboards & DB
+    # Age d2 student_read_at past 3 hours -> disappears from both active queues while preserved for Admin
     with SessionLocal() as db:
-        assert db.get(TopicDoubt, uuid.UUID(d1["id"])) is None
+        preserved_d1 = db.get(TopicDoubt, uuid.UUID(d1["id"]))
+        assert preserved_d1 is not None and preserved_d1.expired_at is not None
         row2 = db.get(TopicDoubt, uuid.UUID(d2["id"]))
         row2.student_read_at = expired_ts
         db.commit()
@@ -228,7 +229,8 @@ def test_doubt_3hour_expiry_after_reply_or_mark_read(day10_env):
     assert client.get("/api/v1/student/doubts", headers=student_hdr).json() == []
     assert client.get("/api/v1/teacher/doubts", headers=teacher_hdr).json() == []
     with SessionLocal() as db:
-        assert db.get(TopicDoubt, uuid.UUID(d2["id"])) is None
+        preserved_d2 = db.get(TopicDoubt, uuid.UUID(d2["id"]))
+        assert preserved_d2 is not None and preserved_d2.expired_at is not None
 
 
 def test_admin_only_ai_question_generator(day10_env):

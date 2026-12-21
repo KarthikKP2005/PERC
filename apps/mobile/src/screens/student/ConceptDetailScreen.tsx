@@ -1,17 +1,19 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useCallback, useEffect, useState } from 'react';
-import { Linking, Pressable, Text, TextInput, View } from 'react-native';
+import { Linking, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import {
   createStudentDoubt,
   fetchStudentConceptDetail,
   fetchStudentDoubts,
   markStudentDoubtRead,
+  sendStudentDoubtMessage,
   type ConceptFormula,
   type StudentConceptDetail,
   type StudentMaterialItem,
   type TopicDoubtItem,
 } from '../../api/client';
 import { ErrorState, LoadingState, ScreenContainer } from '../../components/StateViews';
+import { TopicDoubtThreadCard } from '../../components/TopicDoubtThreadCard';
 import type { LearnStackParamList } from '../../navigation/LearnStackNavigator';
 
 type Props = NativeStackScreenProps<LearnStackParamList, 'ConceptDetail'>;
@@ -22,6 +24,7 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
   const [detail, setDetail] = useState<StudentConceptDetail | null>(null);
   const [doubts, setDoubts] = useState<TopicDoubtItem[]>([]);
   const [doubtText, setDoubtText] = useState('');
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [doubtSubmitting, setDoubtSubmitting] = useState(false);
   const [doubtNotice, setDoubtNotice] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<StudyTab>('learn');
@@ -69,6 +72,26 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
     }
   };
 
+  const handleSendFollowUp = async (doubtId: string) => {
+    const draft = (replyDrafts[doubtId] ?? '').trim();
+    if (!draft) {
+      setDoubtNotice('Enter a follow-up message before sending.');
+      return;
+    }
+    setDoubtSubmitting(true);
+    setDoubtNotice(null);
+    try {
+      const updated = await sendStudentDoubtMessage(doubtId, draft);
+      setDoubts((prev) => prev.map((d) => (d.id === doubtId ? updated : d)));
+      setReplyDrafts((prev) => ({ ...prev, [doubtId]: '' }));
+      setDoubtNotice('Follow-up sent to your teacher.');
+    } catch (err) {
+      setDoubtNotice(err instanceof Error ? err.message : 'Unable to send follow-up.');
+    } finally {
+      setDoubtSubmitting(false);
+    }
+  };
+
   useEffect(() => {
     void load();
   }, [load]);
@@ -99,12 +122,105 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
   };
 
   const tabs: { key: StudyTab; label: string }[] = [
-    { key: 'learn', label: 'Learn' },
+    { key: 'learn', label: 'Study Guide' },
     { key: 'examples', label: `Examples (${concept.examples.length})` },
     { key: 'formulas', label: 'Formulas' },
     { key: 'revision', label: 'Revision' },
     { key: 'doubts', label: `Doubts (${doubts.length})` },
   ];
+
+  const importantPoints = concept.important_points ?? [];
+  const revisionBullets = concept.quick_revision_bullets ?? [];
+  const commonMistakes = concept.common_mistakes ?? [];
+  const examPrep = concept.exam_preparation ?? [];
+
+  const renderExamplesSection = () =>
+    concept.examples.length === 0 ? (
+      <View className="mb-3 rounded-2xl border border-dashed border-slate-300 bg-white p-5">
+        <Text className="text-center text-xs text-slate-500">
+          No worked examples added for this concept yet.
+        </Text>
+      </View>
+    ) : (
+      <View>
+        {concept.examples.map((ex, idx) => (
+          <View key={idx} className="mb-3 rounded-2xl border border-slate-200 bg-white p-4">
+            <Text className="text-xs font-bold uppercase text-brand-600">
+              Example {idx + 1} {ex.title ? `• ${ex.title}` : ''}
+            </Text>
+            <Text className="mt-1.5 text-sm font-semibold text-slate-900">{ex.problem}</Text>
+            {ex.steps && ex.steps.length > 0 ? (
+              <View className="mt-3 space-y-1.5">
+                {ex.steps.map((step, sIdx) => (
+                  <View key={sIdx} className="mb-1 flex-row">
+                    <Text className="mr-2 text-xs font-bold text-slate-400">{sIdx + 1}.</Text>
+                    <Text className="flex-1 text-xs leading-5 text-slate-700">{step}</Text>
+                  </View>
+                ))}
+              </View>
+            ) : null}
+            <View className="mt-3 rounded-xl bg-emerald-50 p-3">
+              <Text className="text-xs font-semibold text-emerald-800">
+                Answer: {ex.solution}
+              </Text>
+            </View>
+          </View>
+        ))}
+      </View>
+    );
+
+  const renderFormulasSection = () =>
+    concept.formulas_definitions.length === 0 ? (
+      <View className="mb-3 rounded-2xl border border-dashed border-slate-300 bg-white p-5">
+        <Text className="text-center text-xs text-slate-500">
+          No formulas or definitions recorded yet.
+        </Text>
+      </View>
+    ) : (
+      <View>
+        {concept.formulas_definitions.map((item, idx) => {
+          const obj: ConceptFormula =
+            typeof item === 'string'
+              ? { label: `Key Point ${idx + 1}`, expression: item }
+              : item;
+          return (
+            <View key={idx} className="mb-3 rounded-2xl border border-slate-200 bg-white p-4">
+              <Text className="text-xs font-bold uppercase text-brand-700">
+                {obj.kind ? `${obj.kind} • ` : ''}
+                {obj.label}
+              </Text>
+              <Text className="mt-1.5 rounded-lg bg-slate-50 p-2.5 font-mono text-xs font-semibold text-slate-900">
+                {obj.expression}
+              </Text>
+              {obj.notes ? (
+                <Text className="mt-1.5 text-xs leading-5 text-slate-600">{obj.notes}</Text>
+              ) : null}
+            </View>
+          );
+        })}
+      </View>
+    );
+
+  const renderBulletCard = (
+    title: string,
+    items: string[],
+    containerClass: string,
+    titleClass: string,
+    bulletChar = '•',
+  ) =>
+    items.length === 0 ? null : (
+      <View className={`mb-3 rounded-2xl border p-4 ${containerClass}`}>
+        <Text className={`text-xs font-bold uppercase ${titleClass}`}>{title}</Text>
+        <View className="mt-2 space-y-1.5">
+          {items.map((pt, idx) => (
+            <View key={idx} className="mb-1 flex-row">
+              <Text className={`mr-2 text-xs font-bold ${titleClass}`}>{bulletChar}</Text>
+              <Text className="flex-1 text-xs leading-5 text-slate-800">{pt}</Text>
+            </View>
+          ))}
+        </View>
+      </View>
+    );
 
   return (
     <ScreenContainer>
@@ -125,12 +241,16 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
       </View>
 
       {/* Study Mode Switcher */}
-      <View className="mb-4 flex-row rounded-xl bg-slate-200/70 p-1">
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        className="mb-4 rounded-xl bg-slate-200/70 p-1"
+      >
         {tabs.map((tab) => (
           <Pressable
             key={tab.key}
             onPress={() => setActiveTab(tab.key)}
-            className={`flex-1 items-center rounded-lg py-2 ${
+            className={`mr-1 rounded-lg px-3 py-2 ${
               activeTab === tab.key ? 'bg-white' : ''
             }`}
           >
@@ -143,10 +263,10 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
             </Text>
           </Pressable>
         ))}
-      </View>
+      </ScrollView>
 
       {activeTab === 'learn' ? (
-        <View className="space-y-3">
+        <View>
           <View className="mb-3 rounded-2xl border border-brand-100 bg-brand-50 p-4">
             <Text className="text-xs font-bold uppercase text-brand-700">Simple Explanation</Text>
             <Text className="mt-1.5 text-sm leading-6 text-slate-800">
@@ -162,86 +282,109 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
               {concept.detailed_explanation}
             </Text>
           </View>
-        </View>
-      ) : null}
 
-      {activeTab === 'examples' ? (
-        <View>
-          {concept.examples.length === 0 ? (
-            <View className="rounded-2xl border border-dashed border-slate-300 bg-white p-5">
-              <Text className="text-center text-xs text-slate-500">
-                No worked examples added for this concept yet.
+          {renderBulletCard(
+            'Important Points',
+            importantPoints,
+            'border-sky-200 bg-sky-50',
+            'text-sky-800',
+          )}
+
+          {concept.examples.length > 0 ? (
+            <View className="mt-1">
+              <Text className="mb-2 text-xs font-bold uppercase text-slate-600">
+                Worked Examples ({concept.examples.length})
+              </Text>
+              {renderExamplesSection()}
+            </View>
+          ) : null}
+
+          {concept.formulas_definitions.length > 0 ? (
+            <View className="mt-1">
+              <Text className="mb-2 text-xs font-bold uppercase text-slate-600">
+                Formulas & Definitions ({concept.formulas_definitions.length})
+              </Text>
+              {renderFormulasSection()}
+            </View>
+          ) : null}
+
+          {renderBulletCard(
+            'Common Mistakes to Avoid',
+            commonMistakes,
+            'border-rose-200 bg-rose-50',
+            'text-rose-800',
+            '!',
+          )}
+
+          {revisionBullets.length > 0 ? (
+            renderBulletCard(
+              'Quick Revision Notes',
+              revisionBullets,
+              'border-amber-200 bg-amber-50',
+              'text-amber-800',
+            )
+          ) : (
+            <View className="mb-3 rounded-2xl border border-amber-200 bg-amber-50 p-4">
+              <Text className="text-xs font-bold uppercase text-amber-800">
+                Quick Revision Notes
+              </Text>
+              <Text className="mt-2 text-sm leading-6 text-slate-800">
+                {concept.quick_revision_notes || 'No quick revision notes added yet.'}
               </Text>
             </View>
-          ) : (
-            concept.examples.map((ex, idx) => (
-              <View key={idx} className="mb-3 rounded-2xl border border-slate-200 bg-white p-4">
-                <Text className="text-xs font-bold uppercase text-brand-600">
-                  Example {idx + 1} {ex.title ? `• ${ex.title}` : ''}
-                </Text>
-                <Text className="mt-1.5 text-sm font-semibold text-slate-900">{ex.problem}</Text>
-                {ex.steps && ex.steps.length > 0 ? (
-                  <View className="mt-3 space-y-1.5">
-                    {ex.steps.map((step, sIdx) => (
-                      <View key={sIdx} className="mb-1 flex-row">
-                        <Text className="mr-2 text-xs font-bold text-slate-400">
-                          {sIdx + 1}.
-                        </Text>
-                        <Text className="flex-1 text-xs leading-5 text-slate-700">{step}</Text>
-                      </View>
-                    ))}
-                  </View>
-                ) : null}
-                <View className="mt-3 rounded-xl bg-emerald-50 p-3">
-                  <Text className="text-xs font-semibold text-emerald-800">
-                    Answer: {ex.solution}
-                  </Text>
-                </View>
-              </View>
-            ))
+          )}
+
+          {renderBulletCard(
+            'CBSE Exam Preparation',
+            examPrep,
+            'border-emerald-200 bg-emerald-50',
+            'text-emerald-800',
           )}
         </View>
       ) : null}
 
-      {activeTab === 'formulas' ? (
-        <View>
-          {concept.formulas_definitions.length === 0 ? (
-            <View className="rounded-2xl border border-dashed border-slate-300 bg-white p-5">
-              <Text className="text-center text-xs text-slate-500">
-                No formulas or definitions recorded yet.
-              </Text>
-            </View>
-          ) : (
-            concept.formulas_definitions.map((item, idx) => {
-              const obj: ConceptFormula =
-                typeof item === 'string'
-                  ? { label: `Key Point ${idx + 1}`, expression: item }
-                  : item;
-              return (
-                <View key={idx} className="mb-3 rounded-2xl border border-slate-200 bg-white p-4">
-                  <Text className="text-xs font-bold uppercase text-brand-700">
-                    {obj.kind ? `${obj.kind} • ` : ''}
-                    {obj.label}
-                  </Text>
-                  <Text className="mt-1.5 rounded-lg bg-slate-50 p-2.5 font-mono text-xs font-semibold text-slate-900">
-                    {obj.expression}
-                  </Text>
-                  {obj.notes ? (
-                    <Text className="mt-1.5 text-xs leading-5 text-slate-600">{obj.notes}</Text>
-                  ) : null}
-                </View>
-              );
-            })
-          )}
-        </View>
-      ) : null}
+      {activeTab === 'examples' ? renderExamplesSection() : null}
+
+      {activeTab === 'formulas' ? renderFormulasSection() : null}
 
       {activeTab === 'revision' ? (
-        <View className="mb-3 rounded-2xl border border-amber-200 bg-amber-50 p-4">
-          <Text className="text-xs font-bold uppercase text-amber-800">Quick Revision Notes</Text>
-          <Text className="mt-2 text-sm leading-6 text-slate-800">
-            {concept.quick_revision_notes || 'No quick revision notes added yet.'}
-          </Text>
+        <View>
+          {renderBulletCard(
+            'Important Points',
+            importantPoints,
+            'border-sky-200 bg-sky-50',
+            'text-sky-800',
+          )}
+          {revisionBullets.length > 0 ? (
+            renderBulletCard(
+              'Quick Revision Notes',
+              revisionBullets,
+              'border-amber-200 bg-amber-50',
+              'text-amber-800',
+            )
+          ) : (
+            <View className="mb-3 rounded-2xl border border-amber-200 bg-amber-50 p-4">
+              <Text className="text-xs font-bold uppercase text-amber-800">
+                Quick Revision Notes
+              </Text>
+              <Text className="mt-2 text-sm leading-6 text-slate-800">
+                {concept.quick_revision_notes || 'No quick revision notes added yet.'}
+              </Text>
+            </View>
+          )}
+          {renderBulletCard(
+            'Common Mistakes to Avoid',
+            commonMistakes,
+            'border-rose-200 bg-rose-50',
+            'text-rose-800',
+            '!',
+          )}
+          {renderBulletCard(
+            'CBSE Exam Preparation',
+            examPrep,
+            'border-emerald-200 bg-emerald-50',
+            'text-emerald-800',
+          )}
         </View>
       ) : null}
 
@@ -282,52 +425,20 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
             </View>
           ) : (
             doubts.map((d) => (
-              <View key={d.id} className="rounded-2xl border border-slate-200 bg-white p-4">
-                <View className="flex-row items-center justify-between">
-                  <Text className="text-xs font-bold text-slate-900">Your Question</Text>
-                  <Text
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
-                      d.status === 'answered'
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : 'bg-amber-100 text-amber-800'
-                    }`}
-                  >
-                    {d.status}
-                  </Text>
-                </View>
-                <Text className="mt-1.5 text-sm text-slate-800">{d.doubt_text}</Text>
-                {d.teacher_answer ? (
-                  <View className="mt-2.5 rounded-xl border border-emerald-200 bg-emerald-50 p-3">
-                    <Text className="text-[11px] font-bold text-emerald-800">
-                      Answered by {d.answered_by_teacher_name ?? 'Teacher'}
-                    </Text>
-                    <Text className="mt-1 text-xs leading-5 text-emerald-900">
-                      {d.teacher_answer}
-                    </Text>
-                    <View className="mt-2 flex-row items-center justify-between">
-                      <Text className="text-[10px] text-emerald-700">
-                        {d.student_read_at ? 'Marked read • clears after 3h' : 'Clears 3h after reply'}
-                      </Text>
-                      {!d.student_read_at ? (
-                        <Pressable
-                          onPress={() => {
-                            void markStudentDoubtRead(d.id).then((upd) =>
-                              setDoubts((prev) => prev.map((x) => (x.id === d.id ? upd : x))),
-                            );
-                          }}
-                          className="rounded-lg bg-emerald-700 px-2.5 py-1"
-                        >
-                          <Text className="text-[10px] font-semibold text-white">Mark Read</Text>
-                        </Pressable>
-                      ) : null}
-                    </View>
-                  </View>
-                ) : (
-                  <Text className="mt-2 text-[11px] text-slate-500">
-                    Waiting for your teacher's reply...
-                  </Text>
-                )}
-              </View>
+              <TopicDoubtThreadCard
+                key={d.id}
+                doubt={d}
+                viewerRole="student"
+                draftText={replyDrafts[d.id] ?? ''}
+                onChangeDraft={(txt) => setReplyDrafts((prev) => ({ ...prev, [d.id]: txt }))}
+                onSendMessage={() => void handleSendFollowUp(d.id)}
+                submitting={doubtSubmitting}
+                onMarkRead={() => {
+                  void markStudentDoubtRead(d.id).then((upd) =>
+                    setDoubts((prev) => prev.map((x) => (x.id === d.id ? upd : x))),
+                  );
+                }}
+              />
             ))
           )}
         </View>

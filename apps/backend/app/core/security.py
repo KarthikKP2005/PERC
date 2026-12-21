@@ -17,7 +17,7 @@ bearer_scheme = HTTPBearer(auto_error=False)
 
 @lru_cache(maxsize=4)
 def _get_jwks_client(jwks_url: str) -> PyJWKClient:
-    return PyJWKClient(jwks_url)
+    return PyJWKClient(jwks_url, timeout=10)
 
 
 def decode_supabase_jwt(token: str, settings: Settings) -> dict:
@@ -81,6 +81,16 @@ def decode_supabase_jwt(token: str, settings: Settings) -> dict:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication token has expired.",
+        ) from exc
+    except jwt.PyJWKClientConnectionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication verification service is temporarily unavailable.",
+        ) from exc
+    except jwt.PyJWKClientError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unable to verify token signing key.",
         ) from exc
     except jwt.InvalidTokenError as exc:
         raise HTTPException(

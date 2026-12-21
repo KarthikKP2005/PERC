@@ -67,7 +67,7 @@ def assessment_env():
 
         q_seed = client.post(f"/api/v1/admin/syllabus/initialize-cbse-10-questions/{cls_id}", headers=admin_hdr)
         assert q_seed.status_code == 200
-        assert q_seed.json()["questions_created"] == 18
+        assert q_seed.json()["questions_created"] == 32
 
         # Idempotent re-seed
         q_reseed = client.post(f"/api/v1/admin/syllabus/initialize-cbse-10-questions/{cls_id}", headers=admin_hdr)
@@ -138,7 +138,7 @@ def test_practice_arena_no_answer_leakage_and_immediate_evaluation(assessment_en
     q_res = client.get(f"/api/v1/student/practice/concepts/{math_c1['id']}", headers=student_hdr)
     assert q_res.status_code == 200
     questions = q_res.json()
-    assert len(questions) == 3
+    assert len(questions) == 4
 
     for q in questions:
         assert "correct_answer" not in q
@@ -162,7 +162,7 @@ def test_practice_arena_no_answer_leakage_and_immediate_evaluation(assessment_en
     assert fb_mcq["concept_mastery_status"] == "insufficient_data"
 
     # Numerical question evaluation
-    num_q = next(q for q in questions if q["question_type"] == "numerical")
+    num_q = next(q for q in questions if q["question_type"] == "numerical" and q["difficulty"] == "medium")
     sub_num = client.post(
         "/api/v1/student/practice/submit",
         headers=student_hdr,
@@ -180,9 +180,9 @@ def test_weekly_test_lifecycle_auto_and_subjective_evaluation(assessment_env):
     science = assessment_env["science"]
     math_ch = assessment_env["math_ch"]
 
-    # Teacher fetches assigned Math questions (11 questions)
+    # Teacher fetches assigned Math questions (16 questions across 4 Real Numbers concepts)
     t_questions = client.get(f"/api/v1/teacher/questions?subject_id={math['id']}", headers=teacher_hdr).json()
-    assert len(t_questions) == 9
+    assert len(t_questions) == 16
 
     # Teacher blocked from fetching unassigned Science questions
     assert (

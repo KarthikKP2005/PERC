@@ -10,12 +10,15 @@ from app.core.security import require_roles
 from app.models import User
 from app.schemas.assessment import (
     QuestionCreate,
+    QuestionSetBlueprintIn,
+    QuestionSetDetailOut,
     QuestionStaffOut,
     SubjectiveEvaluationIn,
     TeacherAttemptSummaryOut,
     TestAttemptReviewOut,
     TestCreate,
     TestOut,
+    TestStatusUpdate,
 )
 from app.services import assessment_service
 
@@ -54,6 +57,34 @@ def create_teacher_test(
     db: Session = Depends(get_db),
 ):
     return assessment_service.create_test_teacher(db, current_user, payload)
+
+
+@router.post("/tests/auto-assemble", response_model=QuestionSetDetailOut, status_code=status.HTTP_201_CREATED)
+def auto_assemble_teacher_test(
+    payload: QuestionSetBlueprintIn,
+    current_user: User = teacher_guard,
+    db: Session = Depends(get_db),
+):
+    return assessment_service.auto_assemble_test_teacher(db, current_user, payload)
+
+
+@router.get("/tests/{test_id}", response_model=QuestionSetDetailOut)
+def get_teacher_test_detail(
+    test_id: uuid.UUID,
+    current_user: User = teacher_guard,
+    db: Session = Depends(get_db),
+):
+    return assessment_service.get_test_detail_teacher(db, current_user, test_id)
+
+
+@router.patch("/tests/{test_id}/status", response_model=TestOut)
+def update_teacher_test_status(
+    test_id: uuid.UUID,
+    payload: TestStatusUpdate,
+    current_user: User = teacher_guard,
+    db: Session = Depends(get_db),
+):
+    return assessment_service.update_test_status_teacher(db, current_user, test_id, payload)
 
 
 @router.get("/tests/{test_id}/attempts", response_model=List[TeacherAttemptSummaryOut])

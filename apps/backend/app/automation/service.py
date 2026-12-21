@@ -202,6 +202,9 @@ def generate_weekly_report_for_student(
             "chapter": ch.chapter_title,
             "teaching_completion_pct": ch.teaching_completion_pct,
             "student_mastery_pct": ch.student_mastery_pct,
+            "chapter_mastery_pct": ch.chapter_mastery_pct,
+            "is_unlocked": ch.is_unlocked,
+            "is_passed": ch.is_passed,
         }
         for ch in progress.chapter_progress
     ]

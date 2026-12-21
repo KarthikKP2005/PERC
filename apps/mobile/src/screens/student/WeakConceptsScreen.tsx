@@ -112,6 +112,40 @@ export function WeakConceptsScreen() {
         ))
       )}
 
+      {data.cumulative_revision_questions && data.cumulative_revision_questions.length > 0 ? (
+        <View className="mt-3 rounded-2xl border border-indigo-200 bg-white p-4">
+          <Text className="text-xs font-bold uppercase text-indigo-700">
+            Adaptive Cumulative Revision ({data.cumulative_revision_questions.length})
+          </Text>
+          <Text className="mb-3 mt-0.5 text-xs text-slate-500">
+            Reinforcement from previously passed chapters prioritized by mistakes, recency, and low exposure.
+          </Text>
+          {data.cumulative_revision_questions.map((item) => (
+            <Pressable
+              key={item.question_id}
+              onPress={() => {
+                navigation.getParent()?.navigate('Practice', {
+                  screen: 'PracticeSession',
+                  params: {
+                    conceptId: item.concept_id,
+                    conceptTitle: item.concept_title,
+                    difficulty: 'all',
+                  },
+                });
+              }}
+              className="mb-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3 active:opacity-80"
+            >
+              <Text className="text-[11px] font-semibold uppercase text-indigo-700">
+                {item.subject_name} • Ch {item.chapter_number}: {item.chapter_title}
+              </Text>
+              <Text className="mt-0.5 text-xs font-bold text-slate-900">{item.concept_title}</Text>
+              <Text className="mt-1 text-xs text-slate-700">{item.prompt}</Text>
+              <Text className="mt-1 text-[11px] font-medium text-amber-800">{item.reason}</Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+
       {data.insufficient_data_concepts.length > 0 ? (
         <View className="mt-3 rounded-2xl border border-slate-200 bg-white p-4">
           <Text className="mb-2 text-xs font-bold uppercase text-slate-500">

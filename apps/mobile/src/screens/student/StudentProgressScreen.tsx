@@ -125,11 +125,28 @@ export function StudentProgressScreen() {
       </Text>
       {data.chapter_progress.map((ch) => (
         <View key={ch.chapter_id} className="mb-3 rounded-2xl border border-slate-200 bg-white p-4">
-          <Text className="text-sm font-bold text-slate-900">
-            {ch.subject_name}: {ch.chapter_title}
-          </Text>
+          <View className="flex-row items-center justify-between gap-2">
+            <Text className="flex-1 text-sm font-bold text-slate-900">
+              {ch.subject_name}: {ch.chapter_title}
+            </Text>
+            <Text
+              className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                ch.is_passed
+                  ? 'bg-emerald-100 text-emerald-800'
+                  : ch.is_unlocked !== false
+                  ? 'bg-brand-100 text-brand-800'
+                  : 'bg-slate-200 text-slate-600'
+              }`}
+            >
+              {ch.is_passed
+                ? `Passed (${ch.chapter_mastery_pct ?? 0}%)`
+                : ch.is_unlocked !== false
+                ? 'Unlocked'
+                : 'Locked'}
+            </Text>
+          </View>
           <Text className="mt-1 text-xs text-slate-600">
-            Your Mastery: {ch.student_mastery_pct}% ({ch.mastered_concepts}/{ch.total_core_concepts})
+            Concept Mastery: {ch.student_mastery_pct}% ({ch.mastered_concepts}/{ch.total_core_concepts})
           </Text>
           <View className="mt-1 h-2 w-full overflow-hidden rounded-full bg-slate-100">
             <View

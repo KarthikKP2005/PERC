@@ -15,6 +15,7 @@ export function ChapterOverviewScreen({ route, navigation }: Props) {
   const { chapterId } = route.params;
   const [detail, setDetail] = useState<StudentChapterDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  const [lockedMessage, setLockedMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [expandedMaterialId, setExpandedMaterialId] = useState<string | null>(null);
   const [showChapterRevision, setShowChapterRevision] = useState(false);
@@ -22,10 +23,16 @@ export function ChapterOverviewScreen({ route, navigation }: Props) {
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setLockedMessage(null);
     try {
       setDetail(await fetchStudentChapterDetail(chapterId));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load chapter details.');
+      const msg = err instanceof Error ? err.message : 'Unable to load chapter details.';
+      if (msg.toLowerCase().includes('locked')) {
+        setLockedMessage(msg);
+      } else {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -48,6 +55,29 @@ export function ChapterOverviewScreen({ route, navigation }: Props) {
   };
 
   if (loading) return <LoadingState message="Loading chapter overview..." />;
+  if (lockedMessage) {
+    return (
+      <ScreenContainer>
+        <View className="rounded-2xl border border-amber-200 bg-amber-50 p-5">
+          <Text className="text-xs font-bold uppercase text-amber-800">Chapter Locked</Text>
+          <Text className="mt-1 text-base font-bold text-slate-900">
+            Progression Gate Active
+          </Text>
+          <Text className="mt-2 text-xs leading-5 text-slate-700">{lockedMessage}</Text>
+          <Text className="mt-2 text-xs text-amber-900">
+            Complete and pass the previous chapter assessment with at least 80% marks to unlock
+            this chapter.
+          </Text>
+          <Pressable
+            onPress={() => navigation.goBack()}
+            className="mt-4 self-start rounded-xl bg-slate-900 px-4 py-2.5 active:opacity-85"
+          >
+            <Text className="text-xs font-semibold text-white">← Back to Chapters</Text>
+          </Pressable>
+        </View>
+      </ScreenContainer>
+    );
+  }
   if (error) {
     return (
       <ScreenContainer>
@@ -57,7 +87,8 @@ export function ChapterOverviewScreen({ route, navigation }: Props) {
   }
   if (!detail) return null;
 
-  const { chapter, subject_name, concepts, materials } = detail;
+  const { chapter, subject_name, concepts, materials, mastery } = detail;
+  const threshold = mastery?.passing_threshold_pct ?? 80;
 
   return (
     <ScreenContainer>
@@ -65,26 +96,77 @@ export function ChapterOverviewScreen({ route, navigation }: Props) {
         <Text className="text-xs font-semibold uppercase text-brand-700">
           {subject_name} • Chapter {chapter.chapter_number}
         </Text>
+        {chapter.unit_name ? (
+          <Text className="mt-0.5 text-[11px] font-semibold text-brand-800">
+            Unit {chapter.unit_number ?? ''}: {chapter.unit_name}
+            {chapter.unit_marks ? ` (${chapter.unit_marks} marks)` : ''}
+          </Text>
+        ) : null}
         <Text className="mt-1 text-xl font-bold text-slate-900">{chapter.title}</Text>
         <Text className="mt-2 text-xs leading-5 text-slate-700">{chapter.glimpse}</Text>
-        <Pressable
-          onPress={() => {
-            const parentNav = navigation.getParent();
-            parentNav?.navigate('Home', {
-              screen: 'AIDoubtSession',
-              params: {
-                subjectId: chapter.subject_id,
-                chapterId: chapter.id,
-                topicTitle: chapter.title,
-              },
-            });
-          }}
-          className="mt-3 self-start rounded-xl bg-brand-600 px-3.5 py-2 active:opacity-85"
-        >
-          <Text className="text-xs font-semibold text-white">
-            Ask AI Tutor about this Chapter →
-          </Text>
-        </Pressable>
+
+        {mastery ? (
+          <View className="mt-3 rounded-xl border border-slate-200 bg-white p-3">
+            <View className="flex-row items-center justify-between gap-2">
+              <Text className="text-xs font-bold text-slate-900">
+                Chapter Mastery Status
+              </Text>
+              <Text
+                className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${
+                  mastery.is_passed
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-amber-100 text-amber-800'
+                }`}
+              >
+                {mastery.is_passed ? 'Passed' : `Needs ≥${threshold}%`}
+              </Text>
+            </View>
+            <Text className="mt-1 text-xs text-slate-600">
+              Best Score: {mastery.best_mastery_pct ?? 0}% • Attempts:{' '}
+              {mastery.total_attempts ?? 0}
+              {mastery.latest_mastery_pct !== null && mastery.latest_mastery_pct !== undefined
+                ? ` • Latest: ${mastery.latest_mastery_pct}%`
+                : ''}
+            </Text>
+          </View>
+        ) : null}
+
+        <View className="mt-3 flex-row flex-wrap gap-2">
+          <Pressable
+            onPress={() => {
+              const parentNav = navigation.getParent();
+              parentNav?.navigate('Practice', {
+                screen: 'WeeklyTestRunner',
+                params: { chapterId: chapter.id },
+              });
+            }}
+            className="rounded-xl bg-emerald-700 px-3.5 py-2 active:opacity-85"
+          >
+            <Text className="text-xs font-semibold text-white">
+              {mastery?.total_attempts && !mastery.is_passed
+                ? 'Retake Chapter Assessment →'
+                : 'Take Chapter Assessment →'}
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              const parentNav = navigation.getParent();
+              parentNav?.navigate('Home', {
+                screen: 'AIDoubtSession',
+                params: {
+                  subjectId: chapter.subject_id,
+                  chapterId: chapter.id,
+                  topicTitle: chapter.title,
+                },
+              });
+            }}
+            className="rounded-xl bg-brand-600 px-3.5 py-2 active:opacity-85"
+          >
+            <Text className="text-xs font-semibold text-white">
+              Ask AI Tutor →
+            </Text>
+          </Pressable>
+        </View>
       </View>
 
       {chapter.learning_objectives.length > 0 ? (

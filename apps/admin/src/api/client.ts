@@ -65,6 +65,9 @@ export interface Chapter {
   title: string;
   glimpse: string;
   learning_objectives: string[];
+  unit_number?: number | null;
+  unit_name?: string | null;
+  unit_marks?: number | null;
   is_published: boolean;
   is_active: boolean;
 }
@@ -129,8 +132,11 @@ export interface QuestionRecord {
   numeric_tolerance: number | null;
   explanation: string;
   marks: number;
+  is_active: boolean;
   options: QuestionOptionRecord[];
 }
+
+export type EducationBoard = 'CBSE' | 'ICSE' | 'STATE_BOARD' | 'OTHER';
 
 export interface StudentRecord {
   student_id: string;
@@ -141,6 +147,9 @@ export interface StudentRecord {
   class_id: string | null;
   class_name: string | null;
   academic_year: string;
+  education_board: EducationBoard;
+  other_board_name: string | null;
+  board_display: string;
   batch_name: string | null;
   roll_number: string | null;
   joining_date: string;
@@ -230,14 +239,35 @@ export const initializeCbseClass10 = (classId: string) =>
     { method: 'POST' },
   );
 
+export const expandCbseClass10 = (classId: string) =>
+  apiRequest<{ subjects_created: number; chapters_created: number; concepts_created: number }>(
+    `/admin/syllabus/expand-cbse-10/${classId}`,
+    { method: 'POST' },
+  );
+
 export const seedCbseQuestions = (classId: string) =>
   apiRequest<{ class_id: string; questions_created: number }>(
     `/admin/syllabus/initialize-cbse-10-questions/${classId}`,
     { method: 'POST' },
   );
 
-export const listQuestions = (chapterId?: string) =>
-  apiRequest<QuestionRecord[]>(chapterId ? `/admin/questions?chapter_id=${chapterId}` : '/admin/questions');
+export const listQuestions = (
+  chapterId?: string,
+  options?: { includeArchived?: boolean; archivedOnly?: boolean },
+) => {
+  const params = new URLSearchParams();
+  if (chapterId) params.set('chapter_id', chapterId);
+  if (options?.includeArchived) params.set('include_archived', 'true');
+  if (options?.archivedOnly) params.set('archived_only', 'true');
+  const qs = params.toString();
+  return apiRequest<QuestionRecord[]>(qs ? `/admin/questions?${qs}` : '/admin/questions');
+};
+
+export const archiveQuestion = (questionId: string) =>
+  apiRequest<QuestionRecord>(`/admin/questions/${questionId}/archive`, { method: 'POST' });
+
+export const restoreQuestion = (questionId: string) =>
+  apiRequest<QuestionRecord>(`/admin/questions/${questionId}/restore`, { method: 'POST' });
 
 export const createQuestion = (payload: {
   concept_id: string;
@@ -251,8 +281,19 @@ export const createQuestion = (payload: {
   options: { option_label: string; option_text: string; is_correct: boolean; order_index: number }[];
 }) => apiRequest<QuestionRecord>('/admin/questions', { method: 'POST', body: JSON.stringify(payload) });
 
-export const listSubjects = (classId?: string) =>
-  apiRequest<Subject[]>(classId ? `/admin/subjects?class_id=${classId}` : '/admin/subjects');
+export const listSubjects = (classId?: string, includeArchived = false) => {
+  const params = new URLSearchParams();
+  if (classId) params.set('class_id', classId);
+  if (includeArchived) params.set('include_archived', 'true');
+  const qs = params.toString();
+  return apiRequest<Subject[]>(qs ? `/admin/subjects?${qs}` : '/admin/subjects');
+};
+
+export const archiveSubject = (subjectId: string) =>
+  apiRequest<Subject>(`/admin/subjects/${subjectId}/archive`, { method: 'POST' });
+
+export const restoreSubject = (subjectId: string) =>
+  apiRequest<Subject>(`/admin/subjects/${subjectId}/restore`, { method: 'POST' });
 export const createSubject = (payload: {
   class_id: string;
   name: string;
@@ -323,6 +364,8 @@ export const createStudent = (payload: {
   phone?: string;
   class_id: string;
   academic_year: string;
+  education_board: EducationBoard;
+  other_board_name?: string | null;
   batch_name?: string;
   roll_number?: string;
   subject_ids: string[];
@@ -451,10 +494,25 @@ export const triggerExamReminders = () =>
     method: 'POST',
   });
 
+export type DoubtStatus = 'open' | 'answered' | 'resolved';
+export type DoubtOriginType = 'direct' | 'ai_escalation';
+
+export interface TopicDoubtMessageRecord {
+  id: string;
+  doubt_id: string;
+  sender_user_id: string;
+  sender_name: string;
+  sender_role: 'student' | 'teacher';
+  message_text: string;
+  created_at: string;
+  is_initial_doubt: boolean;
+}
+
 export interface TopicDoubtRecord {
   id: string;
   student_id: string;
   student_name: string;
+  student_email: string | null;
   subject_id: string;
   subject_name: string;
   chapter_id: string;
@@ -462,15 +520,49 @@ export interface TopicDoubtRecord {
   concept_id: string;
   concept_title: string;
   doubt_text: string;
-  status: 'open' | 'answered';
+  status: DoubtStatus;
   teacher_answer: string | null;
   answered_by_teacher_id: string | null;
   answered_by_teacher_name: string | null;
+  assigned_teacher_id: string | null;
+  assigned_teacher_name: string | null;
   answered_at: string | null;
+  student_read_at: string | null;
+  origin_type: DoubtOriginType;
+  ai_session_id: string | null;
+  ai_session_title: string | null;
+  escalated_at: string | null;
+  resolved_at: string | null;
+  resolved_by_user_id: string | null;
+  resolved_by_name: string | null;
+  expired_at: string | null;
+  is_expired: boolean;
+  message_count: number;
+  messages: TopicDoubtMessageRecord[];
   created_at: string;
 }
 
-export const fetchAdminDoubts = () => apiRequest<TopicDoubtRecord[]>('/admin/doubts');
+export interface AdminDoubtFilters {
+  statusFilter?: '' | DoubtStatus;
+  originType?: '' | DoubtOriginType;
+  visibility?: 'all' | 'active' | 'expired';
+  studentQ?: string;
+  teacherQ?: string;
+}
+
+export const fetchAdminDoubts = (filters: AdminDoubtFilters = {}) => {
+  const params = new URLSearchParams();
+  if (filters.statusFilter) params.set('status_filter', filters.statusFilter);
+  if (filters.originType) params.set('origin_type', filters.originType);
+  if (filters.visibility && filters.visibility !== 'all') params.set('visibility', filters.visibility);
+  if (filters.studentQ?.trim()) params.set('student_q', filters.studentQ.trim());
+  if (filters.teacherQ?.trim()) params.set('teacher_q', filters.teacherQ.trim());
+  const qs = params.toString();
+  return apiRequest<TopicDoubtRecord[]>(qs ? `/admin/doubts?${qs}` : '/admin/doubts');
+};
+
+export const fetchAdminDoubtDetail = (doubtId: string) =>
+  apiRequest<TopicDoubtRecord>(`/admin/doubts/${doubtId}`);
 
 export interface AdminAISubjectUsage {
   subject_id: string;
@@ -524,4 +616,78 @@ export const generateAIQuestions = (payload: {
   apiRequest<AIQuestionGenerateResult>('/admin/questions/ai-generate', {
     method: 'POST',
     body: JSON.stringify(payload),
+  });
+
+export type QuestionSetType = 'weekly' | 'practice' | 'diagnostic' | 'chapter_mastery';
+export type QuestionSetStatus = 'draft' | 'published' | 'closed';
+
+export interface QuestionPaperSetRecord {
+  id: string;
+  teacher_id: string;
+  teacher_name?: string | null;
+  subject_id: string;
+  subject_name?: string | null;
+  chapter_id?: string | null;
+  chapter_title?: string | null;
+  title: string;
+  test_type: QuestionSetType;
+  is_chapter_mastery: boolean;
+  passing_threshold_pct: number;
+  total_marks: number;
+  duration_minutes: number;
+  status: QuestionSetStatus;
+  question_count: number;
+}
+
+export interface QuestionPaperSetDetail extends QuestionPaperSetRecord {
+  questions: QuestionRecord[];
+}
+
+export const listAdminTests = (params?: { subjectId?: string; chapterId?: string }) => {
+  const qs = new URLSearchParams();
+  if (params?.subjectId) qs.set('subject_id', params.subjectId);
+  if (params?.chapterId) qs.set('chapter_id', params.chapterId);
+  const query = qs.toString();
+  return apiRequest<QuestionPaperSetRecord[]>(query ? `/admin/tests?${query}` : '/admin/tests');
+};
+
+export const getAdminTestDetail = (testId: string) =>
+  apiRequest<QuestionPaperSetDetail>(`/admin/tests/${testId}`);
+
+export const createAdminTest = (payload: {
+  subject_id: string;
+  chapter_id?: string | null;
+  teacher_id?: string | null;
+  title: string;
+  test_type: QuestionSetType;
+  duration_minutes: number;
+  status?: QuestionSetStatus;
+  questions: { question_id: string; order_index: number; marks: number }[];
+}) =>
+  apiRequest<QuestionPaperSetRecord>('/admin/tests', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const autoAssembleAdminTest = (payload: {
+  subject_id: string;
+  chapter_id?: string | null;
+  teacher_id?: string | null;
+  title: string;
+  test_type: QuestionSetType;
+  duration_minutes: number;
+  easy_count: number;
+  medium_count: number;
+  hard_count: number;
+  status?: QuestionSetStatus;
+}) =>
+  apiRequest<QuestionPaperSetDetail>('/admin/tests/auto-assemble', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const updateAdminTestStatus = (testId: string, status: QuestionSetStatus) =>
+  apiRequest<QuestionPaperSetRecord>(`/admin/tests/${testId}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status }),
   });

@@ -4,7 +4,7 @@ import { TeacherStudentsScreen } from '../screens/teacher/TeacherStudentsScreen'
 
 export type TeacherStudentsStackParamList = {
   StudentsHome: undefined;
-  StudentDetail: { studentId: string; studentName: string };
+  StudentDetail: { studentId: string; studentName: string; boardDisplay?: string };
 };
 
 const Stack = createNativeStackNavigator<TeacherStudentsStackParamList>();

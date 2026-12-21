@@ -252,6 +252,14 @@ export function AIDoubtSessionScreen({ route }: Props) {
 
   if (loading) return <LoadingState message="Opening PERC AI Doubt Session..." />;
 
+  if (error && !bundle) {
+    return (
+      <SafeAreaView className="flex-1 bg-slate-50 p-4">
+        <ErrorState message={error} onRetry={() => void loadInitial()} />
+      </SafeAreaView>
+    );
+  }
+
   const eligibleSubjects =
     bundle?.subjects.filter(
       (s) =>

@@ -9,6 +9,12 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.services.auth_provisioning import provision_supabase_auth_user
+from app.services.chapter_mastery_service import (
+    DEFAULT_PASSING_THRESHOLD_PCT,
+    ensure_all_student_progressions,
+    ensure_student_subject_progression,
+    require_chapter_unlocked,
+)
 from app.models import (
     Chapter,
     Concept,
@@ -16,12 +22,14 @@ from app.models import (
     LearningMaterial,
     ParentProfile,
     SchoolClass,
+    StudentChapterMastery,
     StudentParentMapping,
     StudentProfile,
     StudentSubjectMapping,
     Subject,
     TeacherProfile,
     TeacherStudentMapping,
+    TestAttempt,
     User,
 )
 from app.schemas.academic import (
@@ -32,10 +40,12 @@ from app.schemas.academic import (
     ConceptCreate,
     ConceptOut,
     ConceptUpdate,
+    EducationBoard,
     LearningMaterialCreate,
     LearningMaterialUpdate,
     StudentAcademicBundleOut,
     StudentChapterDetailOut,
+    StudentChapterProgressSummaryOut,
     StudentConceptDetailOut,
     StudentCreate,
     StudentMaterialOut,
@@ -53,6 +63,7 @@ from app.schemas.academic import (
     TeacherStudentAllocationOut,
     TeachingStatusOut,
     TeachingStatusUpdate,
+    format_board_display,
 )
 from app.services.storage_service import create_signed_material_url
 
@@ -92,8 +103,14 @@ def update_class(db: Session, class_id: uuid.UUID, payload: ClassUpdate) -> Scho
     return obj
 
 
-def list_subjects(db: Session, class_id: Optional[uuid.UUID] = None) -> List[Subject]:
-    stmt = select(Subject).order_by(Subject.name.asc())
+def list_subjects(
+    db: Session,
+    class_id: Optional[uuid.UUID] = None,
+    include_archived: bool = False,
+) -> List[Subject]:
+    stmt = select(Subject).order_by(Subject.is_active.desc(), Subject.name.asc())
+    if not include_archived:
+        stmt = stmt.where(Subject.is_active.is_(True))
     if class_id:
         stmt = stmt.where(Subject.class_id == class_id)
     return list(db.scalars(stmt).all())
@@ -121,6 +138,14 @@ def update_subject(db: Session, subject_id: uuid.UUID, payload: SubjectUpdate) -
     return obj
 
 
+def set_subject_active(db: Session, subject_id: uuid.UUID, is_active: bool) -> Subject:
+    obj = _get_or_404(db, Subject, subject_id, "Subject")
+    obj.is_active = is_active
+    db.commit()
+    db.refresh(obj)
+    return obj
+
+
 # ------------------------------------------------------------------------------
 # Chapters & Concepts (Admin Management)
 # ------------------------------------------------------------------------------
@@ -131,15 +156,31 @@ def list_chapters(db: Session, subject_id: Optional[uuid.UUID] = None) -> List[C
     return list(db.scalars(stmt).all())
 
 
+def _sync_subject_progression_for_enrolled_students(db: Session, subject_id: uuid.UUID) -> None:
+    student_ids = list(
+        db.scalars(
+            select(StudentSubjectMapping.student_id).where(
+                StudentSubjectMapping.subject_id == subject_id,
+                StudentSubjectMapping.is_active.is_(True),
+            )
+        ).all()
+    )
+    for sid in student_ids:
+        ensure_student_subject_progression(db, sid, subject_id)
+
+
 def create_chapter(db: Session, payload: ChapterCreate) -> Chapter:
     _get_or_404(db, Subject, payload.subject_id, "Subject")
     obj = Chapter(**payload.model_dump())
     db.add(obj)
     try:
-        db.commit()
+        db.flush()
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail="Chapter number already exists in this subject.") from exc
+    if obj.is_published and obj.is_active:
+        _sync_subject_progression_for_enrolled_students(db, obj.subject_id)
+    db.commit()
     db.refresh(obj)
     return obj
 
@@ -148,6 +189,9 @@ def update_chapter(db: Session, chapter_id: uuid.UUID, payload: ChapterUpdate) -
     obj = _get_or_404(db, Chapter, chapter_id, "Chapter")
     for k, v in payload.model_dump(exclude_unset=True).items():
         setattr(obj, k, v)
+    db.flush()
+    if obj.is_published and obj.is_active:
+        _sync_subject_progression_for_enrolled_students(db, obj.subject_id)
     db.commit()
     db.refresh(obj)
     return obj
@@ -253,6 +297,9 @@ def list_students(db: Session) -> List[StudentOut]:
                 class_id=sp.class_id,
                 class_name=class_name,
                 academic_year=sp.academic_year,
+                education_board=sp.education_board,  # type: ignore[arg-type]
+                other_board_name=sp.other_board_name,
+                board_display=format_board_display(sp.education_board, sp.other_board_name),
                 batch_name=sp.batch_name,
                 roll_number=sp.roll_number,
                 joining_date=sp.joining_date,
@@ -294,6 +341,8 @@ def create_student(
         user_id=user.id,
         class_id=school_class.id,
         academic_year=payload.academic_year,
+        education_board=payload.education_board,
+        other_board_name=payload.other_board_name,
         batch_name=payload.batch_name,
         roll_number=payload.roll_number,
         joining_date=payload.joining_date or date.today(),
@@ -303,6 +352,10 @@ def create_student(
 
     for subj_id in payload.subject_ids:
         subj = _get_or_404(db, Subject, subj_id, "Subject")
+        if not subj.is_active:
+            raise HTTPException(status_code=400, detail=f"Cannot enroll student in archived subject ({subj.name}).")
+        if subj.class_id != school_class.id:
+            raise HTTPException(status_code=400, detail="Cannot enroll student in a subject from a different class.")
         db.add(
             StudentSubjectMapping(
                 student_id=student.id,
@@ -311,6 +364,7 @@ def create_student(
                 is_active=True,
             )
         )
+        ensure_student_subject_progression(db, student.id, subj.id)
 
     parent_names: List[str] = []
     if payload.parent:
@@ -361,6 +415,9 @@ def create_student(
         class_id=school_class.id,
         class_name=school_class.name,
         academic_year=student.academic_year,
+        education_board=student.education_board,  # type: ignore[arg-type]
+        other_board_name=student.other_board_name,
+        board_display=format_board_display(student.education_board, student.other_board_name),
         batch_name=student.batch_name,
         roll_number=student.roll_number,
         joining_date=student.joining_date,
@@ -380,6 +437,9 @@ def update_student_status(db: Session, student_id: uuid.UUID, payload: StudentSt
         student.class_id = payload.class_id
     if payload.batch_name is not None:
         student.batch_name = payload.batch_name
+    if payload.education_board is not None:
+        student.education_board = payload.education_board
+        student.other_board_name = payload.other_board_name
     db.commit()
 
     return next(s for s in list_students(db) if s.student_id == student_id)
@@ -500,6 +560,8 @@ def allocate_teacher_student(db: Session, payload: TeacherStudentAllocationCreat
     _get_or_404(db, TeacherProfile, payload.teacher_id, "Teacher")
     student = _get_or_404(db, StudentProfile, payload.student_id, "Student")
     subject = _get_or_404(db, Subject, payload.subject_id, "Subject")
+    if not subject.is_active:
+        raise HTTPException(status_code=400, detail="Cannot allocate an archived subject.")
     if student.class_id and subject.class_id != student.class_id:
         raise HTTPException(
             status_code=400,
@@ -556,6 +618,8 @@ def list_student_subject_mappings(db: Session, student_id: Optional[uuid.UUID] =
 def map_student_subject(db: Session, payload: StudentSubjectMappingCreate) -> StudentSubjectMappingOut:
     student = _get_or_404(db, StudentProfile, payload.student_id, "Student")
     subject = _get_or_404(db, Subject, payload.subject_id, "Subject")
+    if not subject.is_active:
+        raise HTTPException(status_code=400, detail="Cannot enroll a student in an archived subject.")
     if student.class_id and subject.class_id != student.class_id:
         raise HTTPException(
             status_code=400,
@@ -574,6 +638,8 @@ def map_student_subject(db: Session, payload: StudentSubjectMappingCreate) -> St
     else:
         existing = StudentSubjectMapping(**payload.model_dump(), is_active=True)
         db.add(existing)
+    db.flush()
+    ensure_student_subject_progression(db, payload.student_id, payload.subject_id)
     db.commit()
     return next(m for m in list_student_subject_mappings(db) if m.id == existing.id)
 
@@ -597,9 +663,12 @@ def _require_teacher_profile(db: Session, user: User) -> TeacherProfile:
 def _teacher_assigned_subject_ids(db: Session, teacher_id: uuid.UUID) -> List[uuid.UUID]:
     return list(
         db.scalars(
-            select(distinct(TeacherStudentMapping.subject_id)).where(
+            select(distinct(TeacherStudentMapping.subject_id))
+            .join(Subject, TeacherStudentMapping.subject_id == Subject.id)
+            .where(
                 TeacherStudentMapping.teacher_id == teacher_id,
                 TeacherStudentMapping.is_active.is_(True),
+                Subject.is_active.is_(True),
             )
         ).all()
     )
@@ -617,6 +686,7 @@ def get_teacher_assigned_students(db: Session, user: User) -> List[TeacherAssign
             TeacherStudentMapping.teacher_id == tp.id,
             TeacherStudentMapping.is_active.is_(True),
             User.is_active.is_(True),
+            Subject.is_active.is_(True),
         )
         .order_by(User.full_name.asc())
     ).all()
@@ -628,6 +698,9 @@ def get_teacher_assigned_students(db: Session, user: User) -> List[TeacherAssign
             email=u.email,
             class_id=sp.class_id,
             class_name=c_name,
+            education_board=sp.education_board,  # type: ignore[arg-type]
+            other_board_name=sp.other_board_name,
+            board_display=format_board_display(sp.education_board, sp.other_board_name),
             batch_name=sp.batch_name,
             subject_id=tsm.subject_id,
             subject_name=subj_name,
@@ -789,6 +862,41 @@ def update_material_teacher(
 # ------------------------------------------------------------------------------
 # Scoped Student Academic View (Day 2 Foundation for Day 3 Learn)
 # ------------------------------------------------------------------------------
+def _build_student_chapter_summary(
+    ch: Chapter,
+    scm: Optional[StudentChapterMastery],
+    attempt_status_map: dict[uuid.UUID, str],
+) -> StudentChapterProgressSummaryOut:
+    latest_att_id = scm.latest_attempt_id if scm else None
+    return StudentChapterProgressSummaryOut(
+        id=ch.id,
+        subject_id=ch.subject_id,
+        chapter_number=ch.chapter_number,
+        title=ch.title,
+        glimpse=ch.glimpse,
+        learning_objectives=ch.learning_objectives,
+        unit_number=ch.unit_number,
+        unit_name=ch.unit_name,
+        unit_marks=ch.unit_marks,
+        is_published=ch.is_published,
+        is_active=ch.is_active,
+        is_unlocked=bool(scm.is_unlocked) if scm else False,
+        is_passed=bool(scm.is_passed) if scm else False,
+        best_mastery_pct=float(scm.best_mastery_pct) if scm else 0.0,
+        latest_mastery_pct=(
+            float(scm.latest_mastery_pct)
+            if (scm is not None and scm.latest_mastery_pct is not None)
+            else None
+        ),
+        total_attempts=int(scm.total_attempts) if scm else 0,
+        passing_threshold_pct=DEFAULT_PASSING_THRESHOLD_PCT,
+        latest_attempt_id=latest_att_id,
+        latest_attempt_status=(attempt_status_map.get(latest_att_id) if latest_att_id else None),
+        first_unlocked_at=scm.first_unlocked_at if scm else None,
+        passed_at=scm.passed_at if scm else None,
+    )
+
+
 def get_student_academic_bundle(db: Session, user: User) -> StudentAcademicBundleOut:
     student = db.scalar(select(StudentProfile).where(StudentProfile.user_id == user.id))
     if student is None:
@@ -812,18 +920,44 @@ def get_student_academic_bundle(db: Session, user: User) -> StudentAcademicBundl
             .order_by(Subject.name.asc())
         ).all()
     )
-    chapters = list(
-        db.scalars(
-            select(Chapter)
-            .where(
-                Chapter.subject_id.in_(subject_ids),
-                Chapter.is_published.is_(True),
-                Chapter.is_active.is_(True),
-            )
-            .order_by(Chapter.chapter_number.asc())
-        ).all()
+    active_subject_ids = [s.id for s in subjects]
+    mastery_map = ensure_all_student_progressions(db, student.id)
+    db.commit()
+
+    chapters = (
+        list(
+            db.scalars(
+                select(Chapter)
+                .where(
+                    Chapter.subject_id.in_(active_subject_ids),
+                    Chapter.is_published.is_(True),
+                    Chapter.is_active.is_(True),
+                )
+                .order_by(Chapter.chapter_number.asc())
+            ).all()
+        )
+        if active_subject_ids
+        else []
     )
-    return StudentAcademicBundleOut(subjects=subjects, chapters=chapters)
+    att_ids = [
+        scm.latest_attempt_id
+        for scm in mastery_map.values()
+        if scm.latest_attempt_id is not None
+    ]
+    attempt_status_map = (
+        dict(db.execute(select(TestAttempt.id, TestAttempt.status).where(TestAttempt.id.in_(att_ids))).all())
+        if att_ids
+        else {}
+    )
+    chapter_summaries = [
+        _build_student_chapter_summary(ch, mastery_map.get(ch.id), attempt_status_map)
+        for ch in chapters
+    ]
+    return StudentAcademicBundleOut(subjects=subjects, chapters=chapter_summaries)
+
+
+def get_student_chapter_mastery_list(db: Session, user: User) -> List[StudentChapterProgressSummaryOut]:
+    return get_student_academic_bundle(db, user).chapters
 
 
 def _require_student_profile(db: Session, user: User) -> StudentProfile:
@@ -874,6 +1008,15 @@ def get_student_chapter_detail(
 
     _verify_student_enrolled_in_subject(db, student.id, chapter.subject_id)
     subject = _get_or_404(db, Subject, chapter.subject_id, "Subject")
+    if not subject.is_active:
+        raise HTTPException(status_code=404, detail="Subject is archived.")
+    scm = require_chapter_unlocked(db, student.id, chapter.id, settings.chapter_mastery_passing_pct)
+    db.commit()
+    attempt_status_map = (
+        dict(db.execute(select(TestAttempt.id, TestAttempt.status).where(TestAttempt.id == scm.latest_attempt_id)).all())
+        if scm.latest_attempt_id
+        else {}
+    )
 
     concepts = list(
         db.scalars(
@@ -899,6 +1042,7 @@ def get_student_chapter_detail(
         subject_name=subject.name,
         concepts=concepts,
         materials=_serialize_student_materials(materials, settings),
+        mastery=_build_student_chapter_summary(chapter, scm, attempt_status_map),
     )
 
 
@@ -916,6 +1060,9 @@ def get_student_concept_detail(
 
     _verify_student_enrolled_in_subject(db, student.id, chapter.subject_id)
     subject = _get_or_404(db, Subject, chapter.subject_id, "Subject")
+    if not subject.is_active:
+        raise HTTPException(status_code=404, detail="Subject is archived.")
+    require_chapter_unlocked(db, student.id, chapter.id, settings.chapter_mastery_passing_pct)
 
     ordered_ids = list(
         db.scalars(
@@ -967,6 +1114,10 @@ def get_student_material_access(
     if not chapter.is_published or not chapter.is_active:
         raise HTTPException(status_code=404, detail="Chapter is not published.")
     _verify_student_enrolled_in_subject(db, student.id, chapter.subject_id)
+    subject = _get_or_404(db, Subject, chapter.subject_id, "Subject")
+    if not subject.is_active:
+        raise HTTPException(status_code=404, detail="Subject is archived.")
+    require_chapter_unlocked(db, student.id, chapter.id, settings.chapter_mastery_passing_pct)
     return _serialize_student_materials([material], settings)[0]
 
 

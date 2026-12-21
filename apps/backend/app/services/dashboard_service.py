@@ -37,7 +37,12 @@ from app.schemas.dashboard import (
 )
 
 
-def _upcoming_exams(db: Session, class_id=None, limit: int = 5) -> List[UpcomingExamSummary]:
+def _upcoming_exams(
+    db: Session,
+    class_id=None,
+    limit: int = 5,
+    class_ids: Optional[List] = None,
+) -> List[UpcomingExamSummary]:
     today = date.today()
     stmt = (
         select(AcademicCalendar, Subject.name)
@@ -48,6 +53,10 @@ def _upcoming_exams(db: Session, class_id=None, limit: int = 5) -> List[Upcoming
     )
     if class_id is not None:
         stmt = stmt.where(AcademicCalendar.class_id == class_id)
+    elif class_ids is not None:
+        if not class_ids:
+            return []
+        stmt = stmt.where(AcademicCalendar.class_id.in_(class_ids))
 
     rows = db.execute(stmt).all()
     return [
@@ -179,9 +188,12 @@ def get_teacher_overview(db: Session, user: User) -> TeacherOverviewOut:
 
     assigned_subject_ids = list(
         db.scalars(
-            select(distinct(TeacherStudentMapping.subject_id)).where(
+            select(distinct(TeacherStudentMapping.subject_id))
+            .join(Subject, TeacherStudentMapping.subject_id == Subject.id)
+            .where(
                 TeacherStudentMapping.teacher_id == teacher.id,
                 TeacherStudentMapping.is_active.is_(True),
+                Subject.is_active.is_(True),
             )
         ).all()
     )
@@ -235,9 +247,12 @@ def get_student_overview(db: Session, user: User) -> StudentOverviewOut:
 
     subject_ids = list(
         db.scalars(
-            select(StudentSubjectMapping.subject_id).where(
+            select(StudentSubjectMapping.subject_id)
+            .join(Subject, StudentSubjectMapping.subject_id == Subject.id)
+            .where(
                 StudentSubjectMapping.student_id == student.id,
                 StudentSubjectMapping.is_active.is_(True),
+                Subject.is_active.is_(True),
             )
         ).all()
     )
@@ -336,7 +351,7 @@ def get_parent_overview(db: Session, user: User) -> ParentOverviewOut:
             )
         )
 
-    exams = _upcoming_exams(db, class_id=next(iter(class_ids))) if len(class_ids) == 1 else _upcoming_exams(db)
+    exams = _upcoming_exams(db, class_ids=list(class_ids))
     return ParentOverviewOut(
         parent_name=user.full_name,
         children=children,

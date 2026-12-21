@@ -32,8 +32,9 @@ export function PracticeHomeScreen() {
       setAcademic(acad);
       setTests(testList);
 
+      const unlockedChapters = acad.chapters.filter((ch) => ch.is_unlocked !== false);
       const details = await Promise.all(
-        acad.chapters.map((ch) => fetchStudentChapterDetail(ch.id)),
+        unlockedChapters.map((ch) => fetchStudentChapterDetail(ch.id)),
       );
       const map: Record<string, ConceptItem[]> = {};
       details.forEach((d) => {
@@ -139,13 +140,25 @@ export function PracticeHomeScreen() {
                     />
                   ) : (
                     subjChapters.map((ch) => {
+                      const isUnlocked = ch.is_unlocked !== false;
                       const concepts = conceptsByChapter[ch.id] ?? [];
                       return (
                         <View key={ch.id} className="mb-4">
-                          <Text className="mb-2 text-sm font-bold text-slate-900">
-                            Ch {ch.chapter_number}: {ch.title}
-                          </Text>
-                          {concepts.length === 0 ? (
+                          <View className="mb-2 flex-row items-center justify-between">
+                            <Text className="text-sm font-bold text-slate-900">
+                              Ch {ch.chapter_number}: {ch.title}
+                            </Text>
+                            {!isUnlocked ? (
+                              <Text className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+                                Locked
+                              </Text>
+                            ) : null}
+                          </View>
+                          {!isUnlocked ? (
+                            <Text className="mb-2 text-xs text-slate-500">
+                              Locked — score ≥{ch.passing_threshold_pct ?? 80}% in the previous chapter assessment to unlock practice.
+                            </Text>
+                          ) : concepts.length === 0 ? (
                             <Text className="mb-2 text-xs text-slate-500">
                               No concepts added to this chapter yet.
                             </Text>
@@ -195,39 +208,82 @@ export function PracticeHomeScreen() {
               description="Published weekly assessments from your teachers will appear here."
             />
           ) : (
-            tests.map((t) => (
-              <View key={t.id} className="mb-3 rounded-2xl border border-slate-200 bg-white p-4">
-                <Text className="text-xs font-semibold uppercase text-brand-600">
-                  {t.subject_name} • {t.duration_minutes} mins • {t.total_marks} marks
-                </Text>
-                <Text className="mt-1 text-base font-bold text-slate-900">{t.title}</Text>
-
-                {t.latest_attempt_id && t.latest_attempt_status !== 'in_progress' ? (
-                  <View className="mt-3 flex-row items-center justify-between rounded-xl bg-slate-50 p-3">
-                    <Text className="text-xs font-semibold text-slate-700">
-                      Score: {t.latest_score}/{t.total_marks} ({t.latest_accuracy_pct}%)
+            tests.map((t) => {
+              const isLocked = t.is_unlocked === false;
+              const isMastery = Boolean(t.is_chapter_mastery);
+              const needsRetake =
+                isMastery &&
+                t.chapter_passed === false &&
+                t.latest_attempt_status === 'evaluated';
+              return (
+                <View key={t.id} className="mb-3 rounded-2xl border border-slate-200 bg-white p-4">
+                  <View className="flex-row items-center justify-between gap-2">
+                    <Text className="flex-1 text-xs font-semibold uppercase text-brand-600">
+                      {t.subject_name} • {t.duration_minutes} mins • {t.total_marks} marks
                     </Text>
-                    <Pressable
-                      onPress={() =>
-                        navigation.navigate('TestResult', { attemptId: t.latest_attempt_id! })
-                      }
-                      className="rounded-lg bg-slate-900 px-3 py-1.5"
-                    >
-                      <Text className="text-xs font-semibold text-white">Review</Text>
-                    </Pressable>
+                    {isMastery ? (
+                      <Text
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                          t.chapter_passed
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : isLocked
+                            ? 'bg-slate-200 text-slate-600'
+                            : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {t.chapter_passed
+                          ? 'Passed ≥80%'
+                          : isLocked
+                          ? 'Locked'
+                          : 'Mastery Gate'}
+                      </Text>
+                    ) : null}
                   </View>
-                ) : (
-                  <Pressable
-                    onPress={() => navigation.navigate('WeeklyTestRunner', { testId: t.id })}
-                    className="mt-3 items-center rounded-xl bg-brand-600 py-2.5 active:opacity-80"
-                  >
-                    <Text className="text-xs font-semibold text-white">
-                      {t.latest_attempt_status === 'in_progress' ? 'Resume Test' : 'Start Test'}
+                  <Text className="mt-1 text-base font-bold text-slate-900">{t.title}</Text>
+                  {t.chapter_title ? (
+                    <Text className="mt-0.5 text-xs text-slate-500">Chapter: {t.chapter_title}</Text>
+                  ) : null}
+
+                  {isLocked ? (
+                    <Text className="mt-2 rounded-xl bg-slate-100 p-3 text-xs text-slate-600">
+                      Locked: pass the previous chapter assessment with at least{' '}
+                      {t.passing_threshold_pct ?? 80}% to unlock.
                     </Text>
-                  </Pressable>
-                )}
-              </View>
-            ))
+                  ) : t.latest_attempt_id && t.latest_attempt_status !== 'in_progress' ? (
+                    <View className="mt-3 flex-row items-center justify-between gap-2 rounded-xl bg-slate-50 p-3">
+                      <Text className="flex-1 text-xs font-semibold text-slate-700">
+                        Score: {t.latest_score}/{t.total_marks} ({t.latest_accuracy_pct}%)
+                      </Text>
+                      <Pressable
+                        onPress={() =>
+                          navigation.navigate('TestResult', { attemptId: t.latest_attempt_id! })
+                        }
+                        className="rounded-lg bg-slate-900 px-3 py-1.5"
+                      >
+                        <Text className="text-xs font-semibold text-white">Review</Text>
+                      </Pressable>
+                      {needsRetake ? (
+                        <Pressable
+                          onPress={() => navigation.navigate('WeeklyTestRunner', { testId: t.id })}
+                          className="rounded-lg bg-brand-600 px-3 py-1.5"
+                        >
+                          <Text className="text-xs font-semibold text-white">Retake</Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  ) : (
+                    <Pressable
+                      onPress={() => navigation.navigate('WeeklyTestRunner', { testId: t.id })}
+                      className="mt-3 items-center rounded-xl bg-brand-600 py-2.5 active:opacity-80"
+                    >
+                      <Text className="text-xs font-semibold text-white">
+                        {t.latest_attempt_status === 'in_progress' ? 'Resume Test' : 'Start Test'}
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
+              );
+            })
           )}
         </View>
       )}

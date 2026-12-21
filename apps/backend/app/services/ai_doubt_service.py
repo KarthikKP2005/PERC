@@ -33,6 +33,7 @@ from app.schemas.ai_doubt import (
 )
 from app.schemas.engagement import TopicDoubtCreateIn, TopicDoubtOut
 from app.services import engagement_service
+from app.services.chapter_mastery_service import DEFAULT_PASSING_THRESHOLD_PCT, require_chapter_unlocked
 from app.services.gemini_service import (
     AIDoubtProvider,
     GeminiProviderError,
@@ -245,6 +246,8 @@ def create_ai_session(
     _, subject, chapter, concept = _verify_class10_math_science_access(
         db, student, payload.subject_id, payload.chapter_id, payload.concept_id
     )
+    if chapter is not None:
+        require_chapter_unlocked(db, student.id, chapter.id, DEFAULT_PASSING_THRESHOLD_PCT)
 
     default_title = (
         payload.title.strip()
@@ -506,6 +509,19 @@ def escalate_session_to_teacher(
     session = _get_owned_session(db, student, session_id)
 
     target_concept_id = payload.concept_id or session.concept_id
+    if payload.concept_id is not None:
+        explicit_con = db.get(Concept, payload.concept_id)
+        explicit_ch = db.get(Chapter, explicit_con.chapter_id) if explicit_con else None
+        if explicit_con is None or explicit_ch is None or explicit_ch.subject_id != session.subject_id:
+            raise HTTPException(
+                status_code=400,
+                detail="Escalation concept does not belong to this AI doubt session's subject.",
+            )
+        if session.chapter_id is not None and explicit_ch.id != session.chapter_id:
+            raise HTTPException(
+                status_code=400,
+                detail="Escalation concept does not belong to this AI doubt session's chapter.",
+            )
     if target_concept_id is None and session.chapter_id is not None:
         first_con = db.scalar(
             select(Concept.id)
@@ -538,6 +554,9 @@ def escalate_session_to_teacher(
         user,
         TopicDoubtCreateIn(concept_id=target_concept_id, doubt_text=payload.doubt_text),
         settings,
+        origin_type="ai_escalation",
+        ai_session_id=session.id,
+        escalated_at=_utcnow(),
     )
 
 

@@ -1,12 +1,13 @@
 import { useFocusEffect } from '@react-navigation/native';
 import { useCallback, useRef, useState } from 'react';
-import { Pressable, Text, TextInput, View } from 'react-native';
+import { Text, View } from 'react-native';
 import {
   answerTeacherDoubt,
   fetchMyNotifications,
   fetchTeacherDoubts,
   fetchTeacherOverview,
   markNotificationRead,
+  resolveTeacherDoubt,
   type NotificationItem,
   type TeacherOverview,
   type TopicDoubtItem,
@@ -19,12 +20,14 @@ import {
   MetricCard,
   ScreenContainer,
 } from '../../components/StateViews';
+import { TopicDoubtThreadCard } from '../../components/TopicDoubtThreadCard';
 
 export function TeacherDashboardScreen() {
   const [data, setData] = useState<TeacherOverview | null>(null);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [doubts, setDoubts] = useState<TopicDoubtItem[]>([]);
   const [answerDrafts, setAnswerDrafts] = useState<Record<string, string>>({});
+  const [doubtSubmitting, setDoubtSubmitting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -71,13 +74,29 @@ export function TeacherDashboardScreen() {
       setNotice('Please type an answer before submitting.');
       return;
     }
+    setDoubtSubmitting(true);
     try {
       const updated = await answerTeacherDoubt(doubtId, draft);
       setDoubts((prev) => prev.map((d) => (d.id === doubtId ? updated : d)));
       setAnswerDrafts((prev) => ({ ...prev, [doubtId]: '' }));
-      setNotice('Doubt answered and student notified.');
+      setNotice('Reply sent and student notified.');
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Unable to submit doubt answer.');
+      setNotice(err instanceof Error ? err.message : 'Unable to submit doubt reply.');
+    } finally {
+      setDoubtSubmitting(false);
+    }
+  };
+
+  const handleResolveDoubt = async (doubtId: string) => {
+    setDoubtSubmitting(true);
+    try {
+      const updated = await resolveTeacherDoubt(doubtId);
+      setDoubts((prev) => prev.map((d) => (d.id === doubtId ? updated : d)));
+      setNotice('Doubt marked as resolved.');
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Unable to resolve doubt.');
+    } finally {
+      setDoubtSubmitting(false);
     }
   };
 
@@ -161,47 +180,16 @@ export function TeacherDashboardScreen() {
         />
       ) : (
         doubts.slice(0, 6).map((d) => (
-          <View key={d.id} className="mb-3 rounded-2xl border border-slate-200 bg-white p-4">
-            <View className="flex-row items-center justify-between gap-2">
-              <Text className="flex-1 text-xs font-bold text-slate-900">
-                {d.concept_title} • {d.student_name}
-              </Text>
-              <Text
-                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
-                  d.status === 'answered'
-                    ? 'bg-emerald-100 text-emerald-800'
-                    : 'bg-amber-100 text-amber-800'
-                }`}
-              >
-                {d.status}
-              </Text>
-            </View>
-            <Text className="mt-1 text-[11px] text-slate-500">
-              {d.subject_name} • {d.chapter_title}
-            </Text>
-            <Text className="mt-1.5 text-sm text-slate-800">{d.doubt_text}</Text>
-            {d.teacher_answer ? (
-              <Text className="mt-2 rounded-xl bg-emerald-50 p-2.5 text-xs text-emerald-900">
-                Your Answer: {d.teacher_answer}
-              </Text>
-            ) : (
-              <View className="mt-2.5">
-                <TextInput
-                  value={answerDrafts[d.id] ?? ''}
-                  onChangeText={(txt) => setAnswerDrafts((prev) => ({ ...prev, [d.id]: txt }))}
-                  placeholder="Write your clear explanation for the student..."
-                  multiline
-                  className="rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900"
-                />
-                <Pressable
-                  onPress={() => void handleAnswerDoubt(d.id)}
-                  className="mt-2 self-start rounded-lg bg-brand-600 px-3 py-1.5 active:opacity-80"
-                >
-                  <Text className="text-xs font-semibold text-white">Send Answer</Text>
-                </Pressable>
-              </View>
-            )}
-          </View>
+          <TopicDoubtThreadCard
+            key={d.id}
+            doubt={d}
+            viewerRole="teacher"
+            draftText={answerDrafts[d.id] ?? ''}
+            onChangeDraft={(txt) => setAnswerDrafts((prev) => ({ ...prev, [d.id]: txt }))}
+            onSendMessage={() => void handleAnswerDoubt(d.id)}
+            submitting={doubtSubmitting}
+            onResolve={() => void handleResolveDoubt(d.id)}
+          />
         ))
       )}
     </ScreenContainer>

@@ -4,9 +4,13 @@ from sqlalchemy.orm import Session
 
 from app.models import Chapter, Concept, Question, QuestionOption, Subject
 from app.schemas.assessment import QuestionSeedOut
+from app.services.cbse_class10_questions_maths_1 import CBSE_CLASS_10_MATHS_QUESTIONS_PART1
+from app.services.cbse_class10_questions_maths_2 import CBSE_CLASS_10_MATHS_QUESTIONS_PART2
+from app.services.cbse_class10_questions_science_1 import CBSE_CLASS_10_SCIENCE_QUESTIONS_PART1
+from app.services.cbse_class10_questions_science_2 import CBSE_CLASS_10_SCIENCE_QUESTIONS_PART2
 
 # Keyed by (subject_code, chapter_number, concept_order_index)
-CBSE_CLASS_10_QUESTIONS = [
+CBSE_CLASS_10_BASE_QUESTIONS = [
     # --- Mathematics: Real Numbers ---
     # 1. Fundamental Theorem of Arithmetic
     {
@@ -279,6 +283,14 @@ CBSE_CLASS_10_QUESTIONS = [
             ("D", "H2O", False),
         ],
     },
+]
+
+CBSE_CLASS_10_QUESTIONS = [
+    *CBSE_CLASS_10_BASE_QUESTIONS,
+    *CBSE_CLASS_10_MATHS_QUESTIONS_PART1,
+    *CBSE_CLASS_10_MATHS_QUESTIONS_PART2,
+    *CBSE_CLASS_10_SCIENCE_QUESTIONS_PART1,
+    *CBSE_CLASS_10_SCIENCE_QUESTIONS_PART2,
 ]
 
 

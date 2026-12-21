@@ -2,11 +2,25 @@ import uuid
 from datetime import date, datetime
 from typing import Any, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 SyllabusStatus = Literal["active", "enrichment", "archived"]
 MaterialType = Literal["pdf", "note", "video_link", "worksheet"]
+EducationBoard = Literal["CBSE", "ICSE", "STATE_BOARD", "OTHER"]
+
+_BOARD_LABELS = {
+    "CBSE": "CBSE",
+    "ICSE": "ICSE",
+    "STATE_BOARD": "State Board",
+    "OTHER": "Other",
+}
+
+
+def format_board_display(board: str, other_board_name: Optional[str] = None) -> str:
+    if board == "OTHER" and other_board_name and other_board_name.strip():
+        return other_board_name.strip()
+    return _BOARD_LABELS.get(board, board)
 
 
 # ------------------------------------------------------------------------------
@@ -90,6 +104,9 @@ class ChapterOut(BaseModel):
     title: str
     glimpse: str
     learning_objectives: List[Any]
+    unit_number: Optional[int] = None
+    unit_name: Optional[str] = None
+    unit_marks: Optional[int] = None
     is_published: bool
     is_active: bool
 
@@ -130,6 +147,10 @@ class ConceptOut(BaseModel):
     examples: List[Any]
     formulas_definitions: List[Any]
     quick_revision_notes: str
+    important_points: List[str] = Field(default_factory=list)
+    quick_revision_bullets: List[str] = Field(default_factory=list)
+    common_mistakes: List[str] = Field(default_factory=list)
+    exam_preparation: List[str] = Field(default_factory=list)
     syllabus_status: SyllabusStatus
     is_active: bool
     is_taught: Optional[bool] = None
@@ -187,6 +208,8 @@ class StudentCreate(BaseModel):
     phone: Optional[str] = Field(default=None, max_length=50)
     class_id: uuid.UUID
     academic_year: str = Field(min_length=4, max_length=20)
+    education_board: EducationBoard = "CBSE"
+    other_board_name: Optional[str] = Field(default=None, max_length=120)
     batch_name: Optional[str] = Field(default=None, max_length=100)
     roll_number: Optional[str] = Field(default=None, max_length=50)
     joining_date: Optional[date] = None
@@ -194,11 +217,35 @@ class StudentCreate(BaseModel):
     parent: Optional[ParentInfoIn] = None
     auth_user_id: Optional[uuid.UUID] = None
 
+    @model_validator(mode="after")
+    def validate_education_board(self) -> "StudentCreate":
+        if self.education_board == "OTHER":
+            cleaned = (self.other_board_name or "").strip()
+            if len(cleaned) < 2:
+                raise ValueError("Custom board name (at least 2 characters) is required when education_board is OTHER.")
+            self.other_board_name = cleaned
+        else:
+            self.other_board_name = None
+        return self
+
 
 class StudentStatusUpdate(BaseModel):
     is_active: Optional[bool] = None
     class_id: Optional[uuid.UUID] = None
     batch_name: Optional[str] = None
+    education_board: Optional[EducationBoard] = None
+    other_board_name: Optional[str] = Field(default=None, max_length=120)
+
+    @model_validator(mode="after")
+    def validate_education_board(self) -> "StudentStatusUpdate":
+        if self.education_board == "OTHER":
+            cleaned = (self.other_board_name or "").strip()
+            if len(cleaned) < 2:
+                raise ValueError("Custom board name (at least 2 characters) is required when education_board is OTHER.")
+            self.other_board_name = cleaned
+        elif self.education_board is not None:
+            self.other_board_name = None
+        return self
 
 
 class StudentOut(BaseModel):
@@ -210,6 +257,9 @@ class StudentOut(BaseModel):
     class_id: Optional[uuid.UUID] = None
     class_name: Optional[str] = None
     academic_year: str
+    education_board: EducationBoard = "CBSE"
+    other_board_name: Optional[str] = None
+    board_display: str = "CBSE"
     batch_name: Optional[str] = None
     roll_number: Optional[str] = None
     joining_date: date
@@ -296,6 +346,9 @@ class TeacherAssignedStudentOut(BaseModel):
     email: str
     class_id: Optional[uuid.UUID] = None
     class_name: Optional[str] = None
+    education_board: EducationBoard = "CBSE"
+    other_board_name: Optional[str] = None
+    board_display: str = "CBSE"
     batch_name: Optional[str] = None
     subject_id: uuid.UUID
     subject_name: str
@@ -308,9 +361,22 @@ class TeacherAcademicBundleOut(BaseModel):
     materials: List[LearningMaterialOut]
 
 
+class StudentChapterProgressSummaryOut(ChapterOut):
+    is_unlocked: bool = True
+    is_passed: bool = False
+    best_mastery_pct: float = 0.0
+    latest_mastery_pct: Optional[float] = None
+    total_attempts: int = 0
+    passing_threshold_pct: float = 80.0
+    latest_attempt_id: Optional[uuid.UUID] = None
+    latest_attempt_status: Optional[str] = None
+    first_unlocked_at: Optional[datetime] = None
+    passed_at: Optional[datetime] = None
+
+
 class StudentAcademicBundleOut(BaseModel):
     subjects: List[SubjectOut]
-    chapters: List[ChapterOut]
+    chapters: List[StudentChapterProgressSummaryOut]
 
 
 class StudentMaterialOut(BaseModel):
@@ -330,6 +396,7 @@ class StudentChapterDetailOut(BaseModel):
     subject_name: str
     concepts: List[ConceptOut]
     materials: List[StudentMaterialOut]
+    mastery: Optional[StudentChapterProgressSummaryOut] = None
 
 
 class StudentConceptDetailOut(BaseModel):

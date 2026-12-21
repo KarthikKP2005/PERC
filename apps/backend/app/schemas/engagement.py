@@ -193,22 +193,44 @@ class ParentChildDetailOut(BaseModel):
 # ------------------------------------------------------------------------------
 # Topic Doubt Clearance & Teacher Reminders
 # ------------------------------------------------------------------------------
-DoubtStatus = Literal["open", "answered"]
+DoubtStatus = Literal["open", "answered", "resolved"]
+DoubtOriginType = Literal["direct", "ai_escalation"]
+DoubtMessageRole = Literal["student", "teacher"]
 
 
 class TopicDoubtCreateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     concept_id: uuid.UUID
     doubt_text: str = Field(min_length=3, max_length=2000)
 
 
 class TopicDoubtAnswerIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     answer_text: str = Field(min_length=2, max_length=4000)
+    mark_resolved: bool = False
+
+
+class TopicDoubtMessageCreateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    message_text: str = Field(min_length=1, max_length=4000)
+
+
+class TopicDoubtMessageOut(BaseModel):
+    id: uuid.UUID
+    doubt_id: uuid.UUID
+    sender_user_id: uuid.UUID
+    sender_name: str
+    sender_role: DoubtMessageRole
+    message_text: str
+    created_at: datetime
+    is_initial_doubt: bool = False
 
 
 class TopicDoubtOut(BaseModel):
     id: uuid.UUID
     student_id: uuid.UUID
     student_name: str
+    student_email: Optional[str] = None
     subject_id: uuid.UUID
     subject_name: str
     chapter_id: uuid.UUID
@@ -220,8 +242,21 @@ class TopicDoubtOut(BaseModel):
     teacher_answer: Optional[str] = None
     answered_by_teacher_id: Optional[uuid.UUID] = None
     answered_by_teacher_name: Optional[str] = None
+    assigned_teacher_id: Optional[uuid.UUID] = None
+    assigned_teacher_name: Optional[str] = None
     answered_at: Optional[datetime] = None
     student_read_at: Optional[datetime] = None
+    origin_type: DoubtOriginType = "direct"
+    ai_session_id: Optional[uuid.UUID] = None
+    ai_session_title: Optional[str] = None
+    escalated_at: Optional[datetime] = None
+    resolved_at: Optional[datetime] = None
+    resolved_by_user_id: Optional[uuid.UUID] = None
+    resolved_by_name: Optional[str] = None
+    expired_at: Optional[datetime] = None
+    is_expired: bool = False
+    message_count: int = 1
+    messages: List[TopicDoubtMessageOut] = Field(default_factory=list)
     created_at: datetime
 
 

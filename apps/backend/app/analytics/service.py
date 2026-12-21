@@ -19,7 +19,9 @@ from app.models import (
     RevisionSchedule,
     SchoolClass,
     StudentAnswer,
+    StudentChapterMastery,
     StudentProfile,
+    StudentQuestionExposure,
     StudentSubjectMapping,
     Subject,
     TeacherProfile,
@@ -36,6 +38,7 @@ from app.schemas.analytics import (
     AttemptTrendPointOut,
     ChapterProgressOut,
     ConceptMasteryBreakdownOut,
+    CumulativeRevisionQuestionOut,
     IncorrectQuestionOut,
     RecommendedQuestionOut,
     RevisionScheduleItemOut,
@@ -250,23 +253,38 @@ def get_student_progress(
             )
         ).all()
     )
-    subjects = (
+    all_mapped_subjects = (
         list(
             db.scalars(
                 select(Subject)
-                .where(Subject.id.in_(subject_ids), Subject.is_active.is_(True))
+                .where(Subject.id.in_(subject_ids))
                 .order_by(Subject.name.asc())
             ).all()
         )
         if subject_ids
         else []
     )
+    attempted_subj_ids = set(
+        db.scalars(
+            select(Chapter.subject_id)
+            .join(Concept, Concept.chapter_id == Chapter.id)
+            .join(Question, Question.concept_id == Concept.id)
+            .join(StudentAnswer, StudentAnswer.question_id == Question.id)
+            .where(StudentAnswer.student_id == student.id)
+            .distinct()
+        ).all()
+    )
+    # Show active enrolled subjects, plus archived subjects if historical attempts exist
+    subjects = [s for s in all_mapped_subjects if s.is_active or s.id in attempted_subj_ids]
 
     concept_breakdowns: List[ConceptMasteryBreakdownOut] = []
     subject_perf_out: List[SubjectPerformanceOut] = []
     chapter_prog_out: List[ChapterProgressOut] = []
 
     for subj in subjects:
+        from app.services.chapter_mastery_service import ensure_student_subject_progression
+        mastery_rows = ensure_student_subject_progression(db, student.id, subj.id)
+        mastery_by_ch = {m.chapter_id: m for m in mastery_rows}
         chapters = list(
             db.scalars(
                 select(Chapter)
@@ -322,6 +340,7 @@ def get_student_progress(
             total_core = len(ch_core_concepts)
             subj_core_total += total_core
             subj_mastered += ch_mastered
+            scm = mastery_by_ch.get(ch.id)
             chapter_prog_out.append(
                 ChapterProgressOut(
                     chapter_id=ch.id,
@@ -332,6 +351,9 @@ def get_student_progress(
                     student_mastery_pct=round((ch_mastered / total_core) * 100.0, 2) if total_core else 0.0,
                     teaching_completed_concepts=ch_taught,
                     teaching_completion_pct=round((ch_taught / total_core) * 100.0, 2) if total_core else 0.0,
+                    is_unlocked=bool(scm.is_unlocked) if scm is not None else False,
+                    is_passed=bool(scm.is_passed) if scm is not None else False,
+                    chapter_mastery_pct=float(scm.best_mastery_pct) if scm is not None else 0.0,
                 )
             )
 
@@ -378,7 +400,7 @@ def get_student_progress(
         .outerjoin(Test, TestAttempt.test_id == Test.id)
         .where(
             TestAttempt.student_id == student.id,
-            TestAttempt.attempt_mode == "weekly_test",
+            TestAttempt.attempt_mode.in_(["weekly_test", "chapter_mastery"]),
             TestAttempt.status != "in_progress",
         )
         .order_by(TestAttempt.submitted_at.desc())
@@ -387,7 +409,7 @@ def get_student_progress(
     test_history = [
         TestHistoryItemOut(
             attempt_id=att.id,
-            title=t_title or "Weekly Assessment",
+            title=t_title or ("Chapter Mastery Assessment" if att.attempt_mode == "chapter_mastery" else "Weekly Assessment"),
             attempt_mode=att.attempt_mode,
             total_score=float(att.total_score),
             max_score=float(att.max_score),
@@ -518,8 +540,25 @@ def get_student_weak_concepts(
                 )
             ).all()
         )
+        exp_map = {
+            e.question_id: int(e.exposure_count)
+            for e in db.scalars(
+                select(StudentQuestionExposure).where(
+                    StudentQuestionExposure.student_id == student_id,
+                    StudentQuestionExposure.concept_id == cb.concept_id,
+                )
+            ).all()
+        }
         rec_ids = recommender.select_questions(
-            [{"id": q.id, "difficulty": q.difficulty, "question_type": q.question_type} for q in candidates],
+            [
+                {
+                    "id": q.id,
+                    "difficulty": q.difficulty,
+                    "question_type": q.question_type,
+                    "exposure_count": exp_map.get(q.id, 0),
+                }
+                for q in candidates
+            ],
             records,
             cb.mastery_status,
             limit=4,
@@ -564,10 +603,78 @@ def get_student_weak_concepts(
             )
         )
 
+    from app.services.chapter_mastery_service import select_cumulative_revision_candidates
+
+    active_subject_ids = list(
+        db.scalars(
+            select(StudentSubjectMapping.subject_id)
+            .join(Subject, StudentSubjectMapping.subject_id == Subject.id)
+            .where(
+                StudentSubjectMapping.student_id == student_id,
+                StudentSubjectMapping.is_active.is_(True),
+                Subject.is_active.is_(True),
+            )
+        ).all()
+    )
+    cumulative_items: List[CumulativeRevisionQuestionOut] = []
+    if active_subject_ids:
+        raw_cands: List[Dict[str, Any]] = []
+        for sid in active_subject_ids:
+            max_ch = (
+                db.scalar(
+                    select(func.max(Chapter.chapter_number)).where(
+                        Chapter.subject_id == sid,
+                        Chapter.is_published.is_(True),
+                        Chapter.is_active.is_(True),
+                    )
+                )
+                or 0
+            )
+            if max_ch >= 1:
+                raw_cands.extend(
+                    select_cumulative_revision_candidates(
+                        db,
+                        student_id,
+                        sid,
+                        current_chapter_number=int(max_ch) + 1,
+                        limit=6,
+                        practice_only=True,
+                    )
+                )
+        raw_cands.sort(key=lambda c: (-float(c.get("priority_score", 0.0)), str(c["id"])))
+        for c in raw_cands[:6]:
+            q_obj: Question = c["question"]
+            reason_parts = []
+            if c.get("concept_mastery_status") in ("requires_attention", "needs_improvement"):
+                reason_parts.append("Weak concept")
+            if c.get("last_is_correct") is False:
+                reason_parts.append("Previously missed")
+            if int(c.get("exposure_count", 0)) == 0:
+                reason_parts.append("Low exposure")
+            if not reason_parts:
+                reason_parts.append("Cumulative retention check")
+            cumulative_items.append(
+                CumulativeRevisionQuestionOut(
+                    question_id=q_obj.id,
+                    concept_id=c["concept_id"],
+                    concept_title=c["concept_title"],
+                    chapter_id=c["chapter_id"],
+                    chapter_number=c["chapter_number"],
+                    chapter_title=c["chapter_title"],
+                    subject_id=c["subject_id"],
+                    subject_name=c["subject_name"],
+                    prompt=q_obj.prompt,
+                    difficulty=q_obj.difficulty,
+                    question_type=q_obj.question_type,
+                    reason=" • ".join(reason_parts),
+                )
+            )
+
     return WeakConceptsResponseOut(
         min_attempts_required=settings.min_attempts_for_classification,
         weak_concepts=weak_items,
         insufficient_data_concepts=insufficient_items,
+        cumulative_revision_questions=cumulative_items,
     )
 
 

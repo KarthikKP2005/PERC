@@ -26,6 +26,7 @@ from app.schemas.engagement import (
     TeacherReminderIn,
     TopicDoubtAnswerIn,
     TopicDoubtCreateIn,
+    TopicDoubtMessageCreateIn,
     TopicDoubtOut,
     WeeklyReportOut,
 )
@@ -252,6 +253,26 @@ def list_student_doubts(
     return engagement_service.list_student_doubts(db, current_user, concept_id)
 
 
+@router.get("/student/doubts/{doubt_id}", response_model=TopicDoubtOut)
+def get_student_doubt_detail(
+    doubt_id: uuid.UUID,
+    current_user: User = Depends(require_roles("student")),
+    db: Session = Depends(get_db),
+):
+    return engagement_service.get_student_doubt_detail(db, current_user, doubt_id)
+
+
+@router.post("/student/doubts/{doubt_id}/messages", response_model=TopicDoubtOut)
+def post_student_doubt_message(
+    doubt_id: uuid.UUID,
+    payload: TopicDoubtMessageCreateIn,
+    current_user: User = Depends(require_roles("student")),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    return engagement_service.send_student_doubt_message(db, current_user, doubt_id, payload, settings)
+
+
 @router.post("/student/doubts/{doubt_id}/read", response_model=TopicDoubtOut)
 def mark_student_doubt_read(
     doubt_id: uuid.UUID,
@@ -270,6 +291,15 @@ def list_teacher_doubts(
     return engagement_service.list_teacher_doubts(db, current_user, status_filter)
 
 
+@router.get("/teacher/doubts/{doubt_id}", response_model=TopicDoubtOut)
+def get_teacher_doubt_detail(
+    doubt_id: uuid.UUID,
+    current_user: User = Depends(require_roles("teacher")),
+    db: Session = Depends(get_db),
+):
+    return engagement_service.get_teacher_doubt_detail(db, current_user, doubt_id)
+
+
 @router.post("/teacher/doubts/{doubt_id}/answer", response_model=TopicDoubtOut)
 def answer_teacher_doubt(
     doubt_id: uuid.UUID,
@@ -281,10 +311,51 @@ def answer_teacher_doubt(
     return engagement_service.answer_teacher_doubt(db, current_user, doubt_id, payload, settings)
 
 
+@router.post("/teacher/doubts/{doubt_id}/messages", response_model=TopicDoubtOut)
+def post_teacher_doubt_message(
+    doubt_id: uuid.UUID,
+    payload: TopicDoubtMessageCreateIn,
+    current_user: User = Depends(require_roles("teacher")),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    return engagement_service.send_teacher_doubt_message(db, current_user, doubt_id, payload, settings)
+
+
+@router.post("/teacher/doubts/{doubt_id}/resolve", response_model=TopicDoubtOut)
+def resolve_teacher_doubt(
+    doubt_id: uuid.UUID,
+    current_user: User = Depends(require_roles("teacher")),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    return engagement_service.resolve_teacher_doubt(db, current_user, doubt_id, settings)
+
+
 @router.get("/admin/doubts", response_model=List[TopicDoubtOut])
 def list_admin_doubts(
     status_filter: Optional[str] = None,
+    origin_type: Optional[str] = None,
+    visibility: str = "all",
+    student_q: Optional[str] = None,
+    teacher_q: Optional[str] = None,
     _: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
-    return engagement_service.list_admin_doubts(db, status_filter)
+    return engagement_service.list_admin_doubts(
+        db,
+        status_filter=status_filter,
+        origin_type=origin_type,
+        visibility=visibility,
+        student_q=student_q,
+        teacher_q=teacher_q,
+    )
+
+
+@router.get("/admin/doubts/{doubt_id}", response_model=TopicDoubtOut)
+def read_admin_doubt_detail(
+    doubt_id: uuid.UUID,
+    _: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    return engagement_service.get_admin_doubt_detail(db, doubt_id)

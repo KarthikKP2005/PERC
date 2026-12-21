@@ -16,6 +16,7 @@ from app.models import (
     Question,
     QuestionOption,
     StudentAnswer,
+    StudentChapterMastery,
     StudentProfile,
     StudentSubjectMapping,
     Subject,
@@ -23,12 +24,24 @@ from app.models import (
     TeacherStudentMapping,
     Test,
     TestAttempt,
+    TestAttemptQuestion,
     TestQuestion,
     User,
+)
+from app.services.chapter_mastery_service import (
+    DEFAULT_PASSING_THRESHOLD_PCT,
+    ensure_all_student_progressions,
+    is_chapter_mastery_assessment,
+    recalculate_chapter_mastery_from_attempt,
+    record_answer_outcomes_exposure,
+    record_attempt_question_exposures,
+    require_chapter_unlocked,
+    select_chapter_assessment_questions,
 )
 from app.schemas.assessment import (
     AIQuestionGenerateIn,
     AIQuestionGenerateOut,
+    AdminTestCreate,
     AnswerEvaluationOut,
     PracticeAnswerIn,
     PracticeFeedbackOut,
@@ -37,7 +50,10 @@ from app.schemas.assessment import (
     QuestionOptionPublicOut,
     QuestionOptionStaffOut,
     QuestionPublicOut,
+    QuestionSetBlueprintIn,
+    QuestionSetDetailOut,
     QuestionStaffOut,
+    QuestionUpdate,
     StudentTestSummaryOut,
     SubjectiveEvaluationIn,
     TeacherAttemptSummaryOut,
@@ -45,6 +61,8 @@ from app.schemas.assessment import (
     TestAttemptStartOut,
     TestCreate,
     TestOut,
+    TestQuestionIn,
+    TestStatusUpdate,
     TestSubmitIn,
 )
 from app.services.gemini_service import AIQuestionGenerator, GeminiProviderError
@@ -83,9 +101,11 @@ def _teacher_subject_ids(db: Session, teacher_id: uuid.UUID) -> List[uuid.UUID]:
     return list(
         db.scalars(
             select(TeacherStudentMapping.subject_id)
+            .join(Subject, TeacherStudentMapping.subject_id == Subject.id)
             .where(
                 TeacherStudentMapping.teacher_id == teacher_id,
                 TeacherStudentMapping.is_active.is_(True),
+                Subject.is_active.is_(True),
             )
             .distinct()
         ).all()
@@ -95,9 +115,12 @@ def _teacher_subject_ids(db: Session, teacher_id: uuid.UUID) -> List[uuid.UUID]:
 def _student_subject_ids(db: Session, student_id: uuid.UUID) -> List[uuid.UUID]:
     return list(
         db.scalars(
-            select(StudentSubjectMapping.subject_id).where(
+            select(StudentSubjectMapping.subject_id)
+            .join(Subject, StudentSubjectMapping.subject_id == Subject.id)
+            .where(
                 StudentSubjectMapping.student_id == student_id,
                 StudentSubjectMapping.is_active.is_(True),
+                Subject.is_active.is_(True),
             )
         ).all()
     )
@@ -111,8 +134,8 @@ def _serialize_staff_question(db: Session, q: Question) -> QuestionStaffOut:
             .order_by(QuestionOption.order_index.asc())
         ).all()
     )
-    subj_row = db.execute(
-        select(Subject.id, Subject.name)
+    meta_row = db.execute(
+        select(Subject.id, Subject.name, Chapter.id, Chapter.title, Concept.title)
         .join(Chapter, Chapter.subject_id == Subject.id)
         .join(Concept, Concept.chapter_id == Chapter.id)
         .where(Concept.id == q.concept_id)
@@ -120,8 +143,11 @@ def _serialize_staff_question(db: Session, q: Question) -> QuestionStaffOut:
     return QuestionStaffOut(
         id=q.id,
         concept_id=q.concept_id,
-        subject_id=subj_row[0] if subj_row else None,
-        subject_name=subj_row[1] if subj_row else None,
+        concept_title=meta_row[4] if meta_row else None,
+        chapter_id=meta_row[2] if meta_row else None,
+        chapter_title=meta_row[3] if meta_row else None,
+        subject_id=meta_row[0] if meta_row else None,
+        subject_name=meta_row[1] if meta_row else None,
         question_type=q.question_type,  # type: ignore[arg-type]
         difficulty=q.difficulty,  # type: ignore[arg-type]
         prompt=q.prompt,
@@ -198,13 +224,40 @@ def list_questions_admin(
     db: Session,
     concept_id: Optional[uuid.UUID] = None,
     chapter_id: Optional[uuid.UUID] = None,
+    include_archived: bool = False,
+    archived_only: bool = False,
 ) -> List[QuestionStaffOut]:
-    stmt = select(Question).where(Question.is_active.is_(True)).order_by(Question.created_at.desc())
+    stmt = select(Question).order_by(Question.is_active.desc(), Question.created_at.desc())
+    if archived_only:
+        stmt = stmt.where(Question.is_active.is_(False))
+    elif not include_archived:
+        stmt = stmt.where(Question.is_active.is_(True))
     if concept_id:
         stmt = stmt.where(Question.concept_id == concept_id)
     elif chapter_id:
         stmt = stmt.join(Concept, Question.concept_id == Concept.id).where(Concept.chapter_id == chapter_id)
     return [_serialize_staff_question(db, q) for q in db.scalars(stmt).all()]
+
+
+def update_question_admin(
+    db: Session, question_id: uuid.UUID, payload: QuestionUpdate
+) -> QuestionStaffOut:
+    q = _get_or_404(db, Question, question_id, "Question")
+    if payload.is_active is not None:
+        q.is_active = payload.is_active
+    db.commit()
+    db.refresh(q)
+    return _serialize_staff_question(db, q)
+
+
+def set_question_active_admin(
+    db: Session, question_id: uuid.UUID, is_active: bool
+) -> QuestionStaffOut:
+    q = _get_or_404(db, Question, question_id, "Question")
+    q.is_active = is_active
+    db.commit()
+    db.refresh(q)
+    return _serialize_staff_question(db, q)
 
 
 def generate_ai_questions_admin(
@@ -446,6 +499,7 @@ def get_practice_questions(
         raise HTTPException(status_code=404, detail="Chapter is not published.")
     if chapter.subject_id not in _student_subject_ids(db, student.id):
         raise HTTPException(status_code=403, detail="You are not enrolled in this subject.")
+    require_chapter_unlocked(db, student.id, chapter.id, DEFAULT_PASSING_THRESHOLD_PCT)
 
     stmt = select(Question).where(
         Question.concept_id == concept.id,
@@ -476,6 +530,7 @@ def submit_practice_answer(
         raise HTTPException(status_code=404, detail="Chapter is not published.")
     if chapter.subject_id not in _student_subject_ids(db, student.id):
         raise HTTPException(status_code=403, detail="You are not enrolled in this subject.")
+    require_chapter_unlocked(db, student.id, chapter.id, settings.chapter_mastery_passing_pct)
 
     max_marks = float(question.marks)
     is_corr, awarded, correct_display = _evaluate_single_answer(
@@ -512,6 +567,14 @@ def submit_practice_answer(
         )
     )
     db.flush()
+    record_answer_outcomes_exposure(
+        db,
+        attempt.id,
+        student.id,
+        [(question, concept.chapter_id, is_corr)],
+        context="practice",
+        increment_exposure=True,
+    )
     _refresh_concept_performance(db, student.id, [concept.id], settings)
     db.commit()
 
@@ -537,10 +600,43 @@ def submit_practice_answer(
 # ------------------------------------------------------------------------------
 # Teacher Weekly Tests
 # ------------------------------------------------------------------------------
-def create_test_teacher(db: Session, user: User, payload: TestCreate) -> TestOut:
-    tp = _require_teacher(db, user)
-    if payload.subject_id not in _teacher_subject_ids(db, tp.id):
-        raise HTTPException(status_code=403, detail="Cannot create tests for an unassigned subject.")
+def _serialize_test_out(db: Session, test: Test) -> TestOut:
+    subj = db.get(Subject, test.subject_id)
+    ch = db.get(Chapter, test.chapter_id) if test.chapter_id else None
+    teacher_name = db.scalar(
+        select(User.full_name)
+        .join(TeacherProfile, TeacherProfile.user_id == User.id)
+        .where(TeacherProfile.id == test.teacher_id)
+    )
+    q_count = db.scalar(select(func.count(TestQuestion.id)).where(TestQuestion.test_id == test.id)) or 0
+    return TestOut(
+        id=test.id,
+        teacher_id=test.teacher_id,
+        teacher_name=teacher_name,
+        subject_id=test.subject_id,
+        subject_name=subj.name if subj else None,
+        chapter_id=test.chapter_id,
+        chapter_title=ch.title if ch else None,
+        title=test.title,
+        test_type=test.test_type,  # type: ignore[arg-type]
+        is_chapter_mastery=bool(test.is_chapter_mastery),
+        passing_threshold_pct=float(test.passing_threshold_pct),
+        total_marks=float(test.total_marks),
+        duration_minutes=test.duration_minutes,
+        scheduled_start=test.scheduled_start,
+        scheduled_end=test.scheduled_end,
+        status=test.status,  # type: ignore[arg-type]
+        question_count=q_count,
+    )
+
+
+def _create_test_for_owner(db: Session, owner_teacher_id: uuid.UUID, payload: TestCreate) -> TestOut:
+    is_ch_mastery = payload.test_type == "chapter_mastery" or bool(payload.is_chapter_mastery)
+    if is_ch_mastery and payload.chapter_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail="chapter_id is required when creating a chapter mastery assessment.",
+        )
 
     if payload.chapter_id:
         ch = _get_or_404(db, Chapter, payload.chapter_id, "Chapter")
@@ -550,6 +646,8 @@ def create_test_teacher(db: Session, user: User, payload: TestCreate) -> TestOut
     total_marks = 0.0
     for item in payload.questions:
         q = _get_or_404(db, Question, item.question_id, "Question")
+        if not q.is_active:
+            raise HTTPException(status_code=400, detail="Archived questions cannot be added to a new test.")
         concept = _get_or_404(db, Concept, q.concept_id, "Concept")
         ch = _get_or_404(db, Chapter, concept.chapter_id, "Chapter")
         if ch.subject_id != payload.subject_id:
@@ -557,11 +655,13 @@ def create_test_teacher(db: Session, user: User, payload: TestCreate) -> TestOut
         total_marks += float(item.marks)
 
     test = Test(
-        teacher_id=tp.id,
+        teacher_id=owner_teacher_id,
         subject_id=payload.subject_id,
         chapter_id=payload.chapter_id,
         title=payload.title.strip(),
         test_type=payload.test_type,
+        is_chapter_mastery=is_ch_mastery,
+        passing_threshold_pct=float(payload.passing_threshold_pct),
         total_marks=total_marks,
         duration_minutes=payload.duration_minutes,
         scheduled_start=payload.scheduled_start,
@@ -578,57 +678,231 @@ def create_test_teacher(db: Session, user: User, payload: TestCreate) -> TestOut
                 question_id=item.question_id,
                 order_index=item.order_index,
                 marks=item.marks,
+                question_role=item.question_role,
             )
         )
     db.commit()
     db.refresh(test)
-    subj = _get_or_404(db, Subject, test.subject_id, "Subject")
-    return TestOut(
-        id=test.id,
-        teacher_id=test.teacher_id,
-        subject_id=test.subject_id,
-        subject_name=subj.name,
-        chapter_id=test.chapter_id,
-        title=test.title,
-        test_type=test.test_type,  # type: ignore[arg-type]
-        total_marks=float(test.total_marks),
-        duration_minutes=test.duration_minutes,
-        scheduled_start=test.scheduled_start,
-        scheduled_end=test.scheduled_end,
-        status=test.status,  # type: ignore[arg-type]
-        question_count=len(payload.questions),
+    return _serialize_test_out(db, test)
+
+
+def _select_blueprint_questions(db: Session, payload: QuestionSetBlueprintIn) -> List[TestQuestionIn]:
+    """Select active questions balanced across concepts in progressive difficulty order."""
+    subj = _get_or_404(db, Subject, payload.subject_id, "Subject")
+    if not subj.is_active:
+        raise HTTPException(status_code=400, detail="Cannot build a question paper set for an archived subject.")
+    if payload.chapter_id:
+        ch = _get_or_404(db, Chapter, payload.chapter_id, "Chapter")
+        if ch.subject_id != payload.subject_id:
+            raise HTTPException(status_code=400, detail="Chapter does not belong to the selected subject.")
+
+    stmt = (
+        select(Question, Chapter.chapter_number, Concept.order_index)
+        .join(Concept, Question.concept_id == Concept.id)
+        .join(Chapter, Concept.chapter_id == Chapter.id)
+        .where(
+            Question.is_active.is_(True),
+            Concept.is_active.is_(True),
+            Chapter.is_active.is_(True),
+            Chapter.subject_id == payload.subject_id,
+        )
+        .order_by(Chapter.chapter_number.asc(), Concept.order_index.asc(), Question.created_at.asc())
     )
+    if payload.chapter_id:
+        stmt = stmt.where(Chapter.id == payload.chapter_id)
+    if payload.concept_ids:
+        stmt = stmt.where(Question.concept_id.in_(payload.concept_ids))
+
+    candidates = [row[0] for row in db.execute(stmt).all()]
+    requested_total = payload.easy_count + payload.medium_count + payload.hard_count
+    if len(candidates) < requested_total:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Only {len(candidates)} active question(s) match this filter, fewer than the {requested_total} requested.",
+        )
+
+    def _round_robin_pick(pool: List[Question], need: int, used_ids: set[uuid.UUID]) -> List[Question]:
+        if need <= 0:
+            return []
+        by_concept: dict[uuid.UUID, List[Question]] = {}
+        for q in pool:
+            if q.id not in used_ids:
+                by_concept.setdefault(q.concept_id, []).append(q)
+        picked: List[Question] = []
+        concept_keys = list(by_concept.keys())
+        while len(picked) < need and any(by_concept.values()):
+            for cid in concept_keys:
+                bucket = by_concept[cid]
+                if bucket and len(picked) < need:
+                    item = bucket.pop(0)
+                    used_ids.add(item.id)
+                    picked.append(item)
+        return picked
+
+    used: set[uuid.UUID] = set()
+    picked_easy = _round_robin_pick([q for q in candidates if q.difficulty == "easy"], payload.easy_count, used)
+    picked_medium = _round_robin_pick([q for q in candidates if q.difficulty == "medium"], payload.medium_count, used)
+    picked_hard = _round_robin_pick([q for q in candidates if q.difficulty == "hard"], payload.hard_count, used)
+    selected = [*picked_easy, *picked_medium, *picked_hard]
+    if len(selected) < requested_total:
+        selected.extend(_round_robin_pick(candidates, requested_total - len(selected), used))
+
+    diff_rank = {"easy": 0, "medium": 1, "hard": 2}
+    selected.sort(key=lambda q: diff_rank.get(q.difficulty, 1))
+    return [
+        TestQuestionIn(
+            question_id=q.id,
+            order_index=idx,
+            marks=float(q.marks),
+            question_role="current_chapter",
+        )
+        for idx, q in enumerate(selected, start=1)
+    ]
+
+
+def _resolve_admin_test_owner(db: Session, subject_id: uuid.UUID, explicit_teacher_id: Optional[uuid.UUID]) -> uuid.UUID:
+    if explicit_teacher_id is not None:
+        tp = _get_or_404(db, TeacherProfile, explicit_teacher_id, "TeacherProfile")
+        return tp.id
+    mapped_teacher = db.scalar(
+        select(TeacherStudentMapping.teacher_id)
+        .where(TeacherStudentMapping.subject_id == subject_id, TeacherStudentMapping.is_active.is_(True))
+        .limit(1)
+    )
+    if mapped_teacher is not None:
+        return mapped_teacher
+    any_teacher = db.scalar(select(TeacherProfile.id).limit(1))
+    if any_teacher is not None:
+        return any_teacher
+    raise HTTPException(
+        status_code=400,
+        detail="At least one teacher account must exist before creating a question paper set.",
+    )
+
+
+def _build_question_set_detail(db: Session, test: Test) -> QuestionSetDetailOut:
+    summary = _serialize_test_out(db, test)
+    q_rows = db.scalars(
+        select(Question)
+        .join(TestQuestion, TestQuestion.question_id == Question.id)
+        .where(TestQuestion.test_id == test.id)
+        .order_by(TestQuestion.order_index.asc())
+    ).all()
+    return QuestionSetDetailOut(
+        **summary.model_dump(),
+        questions=[_serialize_staff_question(db, q) for q in q_rows],
+    )
+
+
+def create_test_admin(db: Session, payload: AdminTestCreate) -> TestOut:
+    _get_or_404(db, Subject, payload.subject_id, "Subject")
+    owner_id = _resolve_admin_test_owner(db, payload.subject_id, payload.teacher_id)
+    return _create_test_for_owner(db, owner_id, payload)
+
+
+def auto_assemble_test_admin(db: Session, payload: QuestionSetBlueprintIn) -> QuestionSetDetailOut:
+    owner_id = _resolve_admin_test_owner(db, payload.subject_id, payload.teacher_id)
+    q_specs = _select_blueprint_questions(db, payload)
+    out = _create_test_for_owner(
+        db,
+        owner_id,
+        TestCreate(
+            subject_id=payload.subject_id,
+            chapter_id=payload.chapter_id,
+            title=payload.title,
+            test_type=payload.test_type,
+            is_chapter_mastery=payload.is_chapter_mastery,
+            passing_threshold_pct=payload.passing_threshold_pct,
+            duration_minutes=payload.duration_minutes,
+            status=payload.status,
+            questions=q_specs,
+        ),
+    )
+    return _build_question_set_detail(db, _get_or_404(db, Test, out.id, "Test"))
+
+
+def list_tests_admin(
+    db: Session,
+    subject_id: Optional[uuid.UUID] = None,
+    chapter_id: Optional[uuid.UUID] = None,
+) -> List[TestOut]:
+    stmt = select(Test).order_by(Test.created_at.desc())
+    if subject_id:
+        stmt = stmt.where(Test.subject_id == subject_id)
+    if chapter_id:
+        stmt = stmt.where(Test.chapter_id == chapter_id)
+    return [_serialize_test_out(db, t) for t in db.scalars(stmt).all()]
+
+
+def get_test_detail_admin(db: Session, test_id: uuid.UUID) -> QuestionSetDetailOut:
+    return _build_question_set_detail(db, _get_or_404(db, Test, test_id, "Test"))
+
+
+def update_test_status_admin(db: Session, test_id: uuid.UUID, payload: TestStatusUpdate) -> TestOut:
+    test = _get_or_404(db, Test, test_id, "Test")
+    test.status = payload.status
+    db.commit()
+    db.refresh(test)
+    return _serialize_test_out(db, test)
+
+
+def create_test_teacher(db: Session, user: User, payload: TestCreate) -> TestOut:
+    tp = _require_teacher(db, user)
+    if payload.subject_id not in _teacher_subject_ids(db, tp.id):
+        raise HTTPException(status_code=403, detail="Cannot create tests for an unassigned subject.")
+    return _create_test_for_owner(db, tp.id, payload)
+
+
+def auto_assemble_test_teacher(db: Session, user: User, payload: QuestionSetBlueprintIn) -> QuestionSetDetailOut:
+    tp = _require_teacher(db, user)
+    if payload.subject_id not in _teacher_subject_ids(db, tp.id):
+        raise HTTPException(status_code=403, detail="Cannot create tests for an unassigned subject.")
+    q_specs = _select_blueprint_questions(db, payload)
+    out = _create_test_for_owner(
+        db,
+        tp.id,
+        TestCreate(
+            subject_id=payload.subject_id,
+            chapter_id=payload.chapter_id,
+            title=payload.title,
+            test_type=payload.test_type,
+            is_chapter_mastery=payload.is_chapter_mastery,
+            passing_threshold_pct=payload.passing_threshold_pct,
+            duration_minutes=payload.duration_minutes,
+            status=payload.status,
+            questions=q_specs,
+        ),
+    )
+    return _build_question_set_detail(db, _get_or_404(db, Test, out.id, "Test"))
 
 
 def list_tests_teacher(db: Session, user: User) -> List[TestOut]:
     tp = _require_teacher(db, user)
-    rows = db.execute(
-        select(Test, Subject.name)
-        .join(Subject, Test.subject_id == Subject.id)
+    rows = db.scalars(
+        select(Test)
         .where(Test.teacher_id == tp.id)
         .order_by(Test.created_at.desc())
     ).all()
-    results: List[TestOut] = []
-    for t, subj_name in rows:
-        q_count = db.scalar(select(func.count(TestQuestion.id)).where(TestQuestion.test_id == t.id)) or 0
-        results.append(
-            TestOut(
-                id=t.id,
-                teacher_id=t.teacher_id,
-                subject_id=t.subject_id,
-                subject_name=subj_name,
-                chapter_id=t.chapter_id,
-                title=t.title,
-                test_type=t.test_type,  # type: ignore[arg-type]
-                total_marks=float(t.total_marks),
-                duration_minutes=t.duration_minutes,
-                scheduled_start=t.scheduled_start,
-                scheduled_end=t.scheduled_end,
-                status=t.status,  # type: ignore[arg-type]
-                question_count=q_count,
-            )
-        )
-    return results
+    return [_serialize_test_out(db, t) for t in rows]
+
+
+def get_test_detail_teacher(db: Session, user: User, test_id: uuid.UUID) -> QuestionSetDetailOut:
+    tp = _require_teacher(db, user)
+    test = _get_or_404(db, Test, test_id, "Test")
+    if test.teacher_id != tp.id:
+        raise HTTPException(status_code=403, detail="You can only inspect your own question paper sets.")
+    return _build_question_set_detail(db, test)
+
+
+def update_test_status_teacher(db: Session, user: User, test_id: uuid.UUID, payload: TestStatusUpdate) -> TestOut:
+    tp = _require_teacher(db, user)
+    test = _get_or_404(db, Test, test_id, "Test")
+    if test.teacher_id != tp.id:
+        raise HTTPException(status_code=403, detail="You can only update your own question paper sets.")
+    test.status = payload.status
+    db.commit()
+    db.refresh(test)
+    return _serialize_test_out(db, test)
 
 
 def list_test_attempts_teacher(
@@ -684,17 +958,45 @@ def evaluate_subjective_attempt(
 ) -> TestAttemptReviewOut:
     tp = _require_teacher(db, user)
     attempt = _get_or_404(db, TestAttempt, attempt_id, "TestAttempt")
-    if attempt.test_id is None:
+    if attempt.attempt_mode == "practice":
         raise HTTPException(status_code=400, detail="Practice attempts do not require subjective grading.")
-    test = _get_or_404(db, Test, attempt.test_id, "Test")
-    if test.teacher_id != tp.id:
-        raise HTTPException(status_code=403, detail="You can only evaluate attempts for your own tests.")
+    if attempt.status == "in_progress":
+        raise HTTPException(status_code=400, detail="Cannot evaluate an assessment before it is submitted.")
 
-    tq_marks = {
-        tq.question_id: float(tq.marks)
-        for tq in db.scalars(select(TestQuestion).where(TestQuestion.test_id == test.id)).all()
+    test: Optional[Test] = db.get(Test, attempt.test_id) if attempt.test_id else None
+    if test is not None:
+        if test.teacher_id != tp.id:
+            raise HTTPException(status_code=403, detail="You can only evaluate attempts for your own tests.")
+    else:
+        assign_stmt = select(TeacherStudentMapping.id).where(
+            TeacherStudentMapping.teacher_id == tp.id,
+            TeacherStudentMapping.student_id == attempt.student_id,
+            TeacherStudentMapping.is_active.is_(True),
+        )
+        if attempt.chapter_id is not None:
+            ch = db.get(Chapter, attempt.chapter_id)
+            if ch is not None:
+                assign_stmt = assign_stmt.where(TeacherStudentMapping.subject_id == ch.subject_id)
+        assigned = db.scalar(assign_stmt)
+        if assigned is None:
+            raise HTTPException(status_code=403, detail="Student is not assigned to you for this subject.")
+
+    snap_marks = {
+        sq.question_id: float(sq.marks)
+        for sq in db.scalars(
+            select(TestAttemptQuestion).where(TestAttemptQuestion.attempt_id == attempt.id)
+        ).all()
     }
+    tq_marks = snap_marks or (
+        {
+            tq.question_id: float(tq.marks)
+            for tq in db.scalars(select(TestQuestion).where(TestQuestion.test_id == test.id)).all()
+        }
+        if test is not None
+        else {}
+    )
     touched_concepts: List[uuid.UUID] = []
+    newly_evaluated_outcomes = []
 
     for item in payload.grades:
         ans = db.scalar(
@@ -705,18 +1007,31 @@ def evaluate_subjective_attempt(
         )
         if ans is None:
             raise HTTPException(status_code=404, detail=f"Answer for question {item.question_id} not found.")
-        max_m = tq_marks.get(item.question_id, 1.0)
+        q = _get_or_404(db, Question, item.question_id, "Question")
+        max_m = tq_marks.get(item.question_id, float(q.marks))
         if item.marks_awarded > max_m:
             raise HTTPException(status_code=400, detail=f"Marks awarded cannot exceed max marks ({max_m}).")
 
+        was_pending = ans.is_correct is None
         ans.marks_awarded = item.marks_awarded
         ans.is_correct = item.is_correct
         ans.reviewed_by = tp.id
         ans.feedback_note = item.feedback_note
-        q = _get_or_404(db, Question, item.question_id, "Question")
         touched_concepts.append(q.concept_id)
+        if was_pending:
+            con = db.get(Concept, q.concept_id)
+            newly_evaluated_outcomes.append((q, con.chapter_id if con else None, item.is_correct))
 
     db.flush()
+    if newly_evaluated_outcomes:
+        record_answer_outcomes_exposure(
+            db,
+            attempt.id,
+            attempt.student_id,
+            newly_evaluated_outcomes,
+            context="chapter_assessment" if attempt.attempt_mode == "chapter_mastery" else "weekly_test",
+            increment_exposure=False,
+        )
     all_answers = list(db.scalars(select(StudentAnswer).where(StudentAnswer.attempt_id == attempt.id)).all())
     total_score = sum(float(a.marks_awarded) for a in all_answers)
     evaluated_answers = [a for a in all_answers if a.is_correct is not None]
@@ -727,13 +1042,17 @@ def evaluate_subjective_attempt(
     attempt.accuracy_pct = round((correct_count / len(evaluated_answers)) * 100.0, 2) if evaluated_answers else 0.0
     attempt.status = "pending_review" if pending_count > 0 else "evaluated"
 
+    mastery_info = recalculate_chapter_mastery_from_attempt(
+        db, attempt, test=test, default_threshold_pct=settings.chapter_mastery_passing_pct
+    )
     _refresh_concept_performance(db, attempt.student_id, touched_concepts, settings)
     db.commit()
-    return _build_attempt_review(db, attempt, test.title)
+    review_title = test.title if test else "Chapter Mastery Assessment"
+    return _build_attempt_review(db, attempt, review_title, mastery_info=mastery_info)
 
 
 # ------------------------------------------------------------------------------
-# Student Weekly Tests
+# Student Weekly Tests & Chapter Mastery Assessments
 # ------------------------------------------------------------------------------
 def list_student_tests(db: Session, user: User) -> List[StudentTestSummaryOut]:
     student = _require_student(db, user)
@@ -741,12 +1060,26 @@ def list_student_tests(db: Session, user: User) -> List[StudentTestSummaryOut]:
     if not subject_ids:
         return []
 
+    mastery_map = ensure_all_student_progressions(db, student.id)
+    db.commit()
+
     rows = db.execute(
         select(Test, Subject.name)
         .join(Subject, Test.subject_id == Subject.id)
-        .where(Test.subject_id.in_(subject_ids), Test.status == "published")
+        .where(
+            Test.subject_id.in_(subject_ids),
+            Test.status == "published",
+            Subject.is_active.is_(True),
+        )
         .order_by(Test.created_at.desc())
     ).all()
+
+    chap_ids = {t.chapter_id for t, _ in rows if t.chapter_id is not None}
+    chap_titles = (
+        dict(db.execute(select(Chapter.id, Chapter.title).where(Chapter.id.in_(chap_ids))).all())
+        if chap_ids
+        else {}
+    )
 
     results: List[StudentTestSummaryOut] = []
     for t, subj_name in rows:
@@ -756,14 +1089,22 @@ def list_student_tests(db: Session, user: User) -> List[StudentTestSummaryOut]:
             .order_by(TestAttempt.started_at.desc())
             .limit(1)
         )
+        scm = mastery_map.get(t.chapter_id) if t.chapter_id else None
+        is_unlocked = bool(scm.is_unlocked) if (t.chapter_id and scm is not None) else (False if t.chapter_id else True)
         results.append(
             StudentTestSummaryOut(
                 id=t.id,
                 subject_id=t.subject_id,
                 subject_name=subj_name,
                 chapter_id=t.chapter_id,
+                chapter_title=chap_titles.get(t.chapter_id) if t.chapter_id else None,
                 title=t.title,
                 test_type=t.test_type,  # type: ignore[arg-type]
+                is_chapter_mastery=is_chapter_mastery_assessment(t),
+                passing_threshold_pct=float(t.passing_threshold_pct),
+                is_unlocked=is_unlocked,
+                chapter_passed=bool(scm.is_passed) if scm is not None else None,
+                best_mastery_pct=float(scm.best_mastery_pct) if scm is not None else None,
                 total_marks=float(t.total_marks),
                 duration_minutes=t.duration_minutes,
                 latest_attempt_id=latest.id if latest else None,
@@ -775,14 +1116,37 @@ def list_student_tests(db: Session, user: User) -> List[StudentTestSummaryOut]:
     return results
 
 
-def start_weekly_test(db: Session, user: User, test_id: uuid.UUID) -> TestAttemptStartOut:
+def _attempt_questions_from_snapshot(db: Session, attempt_id: uuid.UUID) -> List[Tuple[Question, float]]:
+    snap_rows = db.execute(
+        select(TestAttemptQuestion, Question)
+        .join(Question, TestAttemptQuestion.question_id == Question.id)
+        .where(TestAttemptQuestion.attempt_id == attempt_id)
+        .order_by(TestAttemptQuestion.order_index.asc())
+    ).all()
+    return [(q, float(sq.marks)) for sq, q in snap_rows]
+
+
+def start_weekly_test(
+    db: Session,
+    user: User,
+    test_id: uuid.UUID,
+    settings: Optional[Settings] = None,
+) -> TestAttemptStartOut:
     student = _require_student(db, user)
     test = _get_or_404(db, Test, test_id, "Test")
     if test.status != "published":
         raise HTTPException(status_code=400, detail="This test is not currently published.")
+    subj = _get_or_404(db, Subject, test.subject_id, "Subject")
+    if not subj.is_active:
+        raise HTTPException(status_code=400, detail="This subject has been archived and cannot accept new attempts.")
     if test.subject_id not in _student_subject_ids(db, student.id):
         raise HTTPException(status_code=403, detail="You are not enrolled in this test's subject.")
 
+    threshold = float(test.passing_threshold_pct) if test.passing_threshold_pct else DEFAULT_PASSING_THRESHOLD_PCT
+    if test.chapter_id is not None:
+        require_chapter_unlocked(db, student.id, test.chapter_id, threshold)
+
+    is_mastery = is_chapter_mastery_assessment(test)
     now = _utcnow()
     existing = db.scalar(
         select(TestAttempt).where(
@@ -793,15 +1157,65 @@ def start_weekly_test(db: Session, user: User, test_id: uuid.UUID) -> TestAttemp
     )
 
     if existing is None:
-        attempt = TestAttempt(
-            test_id=test.id,
-            student_id=student.id,
-            attempt_mode="weekly_test",
-            started_at=now,
-            max_score=float(test.total_marks),
-            status="in_progress",
+        if is_mastery and test.chapter_id is not None:
+            selected_specs = select_chapter_assessment_questions(
+                db,
+                student.id,
+                test.chapter_id,
+                base_test_id=test.id,
+            )
+            max_marks = round(sum(m for _, m, _ in selected_specs), 2)
+            attempt = TestAttempt(
+                test_id=test.id,
+                student_id=student.id,
+                chapter_id=test.chapter_id,
+                attempt_mode="chapter_mastery",
+                started_at=now,
+                max_score=max_marks,
+                status="in_progress",
+            )
+            db.add(attempt)
+            db.flush()
+            for idx, (q, q_marks, q_role) in enumerate(selected_specs, start=1):
+                db.add(
+                    TestAttemptQuestion(
+                        attempt_id=attempt.id,
+                        question_id=q.id,
+                        order_index=idx,
+                        marks=q_marks,
+                        question_role=q_role,
+                    )
+                )
+        else:
+            attempt = TestAttempt(
+                test_id=test.id,
+                student_id=student.id,
+                chapter_id=test.chapter_id,
+                attempt_mode="weekly_test",
+                started_at=now,
+                max_score=float(test.total_marks),
+                status="in_progress",
+            )
+            db.add(attempt)
+            db.flush()
+            for tq in db.scalars(
+                select(TestQuestion).where(TestQuestion.test_id == test.id).order_by(TestQuestion.order_index.asc())
+            ).all():
+                db.add(
+                    TestAttemptQuestion(
+                        attempt_id=attempt.id,
+                        question_id=tq.question_id,
+                        order_index=tq.order_index,
+                        marks=float(tq.marks),
+                        question_role=tq.question_role or "current_chapter",
+                    )
+                )
+        record_attempt_question_exposures(
+            db,
+            attempt.id,
+            student.id,
+            context="chapter_assessment" if is_mastery else "weekly_test",
         )
-        db.add(attempt)
         db.commit()
         db.refresh(attempt)
     else:
@@ -810,23 +1224,196 @@ def start_weekly_test(db: Session, user: User, test_id: uuid.UUID) -> TestAttemp
     elapsed = int((now - _as_aware_utc(attempt.started_at)).total_seconds())
     remaining = max(0, test.duration_minutes * 60 - elapsed)
 
-    tq_rows = db.execute(
-        select(TestQuestion, Question)
-        .join(Question, TestQuestion.question_id == Question.id)
-        .where(TestQuestion.test_id == test.id)
-        .order_by(TestQuestion.order_index.asc())
-    ).all()
+    snap_list = list(
+        db.scalars(
+            select(TestAttemptQuestion)
+            .where(TestAttemptQuestion.attempt_id == attempt.id)
+            .order_by(TestAttemptQuestion.order_index.asc())
+        ).all()
+    )
+    q_items = _attempt_questions_from_snapshot(db, attempt.id)
+    if not q_items:
+        tq_rows = db.execute(
+            select(TestQuestion, Question)
+            .join(Question, TestQuestion.question_id == Question.id)
+            .where(TestQuestion.test_id == test.id)
+            .order_by(TestQuestion.order_index.asc())
+        ).all()
+        q_items = [(q, float(tq.marks)) for tq, q in tq_rows]
+        cur_q_cnt = sum(1 for tq, _ in tq_rows if (tq.question_role or "current_chapter") == "current_chapter")
+        rev_q_cnt = sum(1 for tq, _ in tq_rows if tq.question_role == "revision")
+    else:
+        cur_q_cnt = sum(1 for s in snap_list if s.question_role == "current_chapter")
+        rev_q_cnt = sum(1 for s in snap_list if s.question_role == "revision")
 
-    questions = [_serialize_public_question(db, q, float(tq.marks)) for tq, q in tq_rows]
+    attempt_num = (
+        db.scalar(
+            select(func.count(TestAttempt.id)).where(
+                TestAttempt.student_id == student.id,
+                TestAttempt.test_id == test.id,
+            )
+        )
+        or 1
+    )
+
     return TestAttemptStartOut(
         attempt_id=attempt.id,
         test_id=test.id,
+        chapter_id=test.chapter_id,
+        is_chapter_mastery=is_mastery,
+        passing_threshold_pct=threshold,
+        attempt_number=int(attempt_num),
+        current_chapter_question_count=cur_q_cnt,
+        revision_question_count=rev_q_cnt,
         title=test.title,
         duration_minutes=test.duration_minutes,
-        total_marks=float(test.total_marks),
+        total_marks=float(attempt.max_score),
         started_at=attempt.started_at,
         remaining_seconds=remaining,
-        questions=questions,
+        questions=[_serialize_public_question(db, q, q_marks) for q, q_marks in q_items],
+    )
+
+
+def start_chapter_assessment(
+    db: Session,
+    user: User,
+    chapter_id: uuid.UUID,
+    settings: Settings,
+) -> TestAttemptStartOut:
+    student = _require_student(db, user)
+    chapter = _get_or_404(db, Chapter, chapter_id, "Chapter")
+    if not chapter.is_published or not chapter.is_active:
+        raise HTTPException(status_code=404, detail="Chapter is not published.")
+    subj = _get_or_404(db, Subject, chapter.subject_id, "Subject")
+    if not subj.is_active:
+        raise HTTPException(status_code=400, detail="This subject has been archived.")
+    if chapter.subject_id not in _student_subject_ids(db, student.id):
+        raise HTTPException(status_code=403, detail="You are not enrolled in this subject.")
+
+    threshold = float(settings.chapter_mastery_passing_pct)
+    require_chapter_unlocked(db, student.id, chapter.id, threshold)
+
+    existing = db.scalar(
+        select(TestAttempt)
+        .where(
+            TestAttempt.student_id == student.id,
+            TestAttempt.chapter_id == chapter.id,
+            TestAttempt.attempt_mode == "chapter_mastery",
+            TestAttempt.status == "in_progress",
+        )
+        .order_by(TestAttempt.started_at.desc())
+        .limit(1)
+    )
+    if existing is not None:
+        if existing.test_id is not None:
+            return start_weekly_test(db, user, existing.test_id, settings)
+        now = _utcnow()
+        duration_mins = 20
+        elapsed = int((now - _as_aware_utc(existing.started_at)).total_seconds())
+        remaining = max(0, duration_mins * 60 - elapsed)
+        q_items = _attempt_questions_from_snapshot(db, existing.id)
+        snap_list = list(
+            db.scalars(select(TestAttemptQuestion).where(TestAttemptQuestion.attempt_id == existing.id)).all()
+        )
+        attempt_num = (
+            db.scalar(
+                select(func.count(TestAttempt.id)).where(
+                    TestAttempt.student_id == student.id,
+                    TestAttempt.chapter_id == chapter.id,
+                    TestAttempt.attempt_mode == "chapter_mastery",
+                )
+            )
+            or 1
+        )
+        return TestAttemptStartOut(
+            attempt_id=existing.id,
+            test_id=None,
+            chapter_id=chapter.id,
+            is_chapter_mastery=True,
+            passing_threshold_pct=threshold,
+            attempt_number=int(attempt_num),
+            current_chapter_question_count=sum(1 for s in snap_list if s.question_role == "current_chapter"),
+            revision_question_count=sum(1 for s in snap_list if s.question_role == "revision"),
+            title=f"Chapter {chapter.chapter_number}: {chapter.title} Mastery Assessment",
+            duration_minutes=duration_mins,
+            total_marks=float(existing.max_score),
+            started_at=existing.started_at,
+            remaining_seconds=remaining,
+            questions=[_serialize_public_question(db, q, q_marks) for q, q_marks in q_items],
+        )
+
+    published_test = db.scalar(
+        select(Test)
+        .where(
+            Test.chapter_id == chapter.id,
+            Test.status == "published",
+            (Test.test_type == "chapter_mastery") | (Test.is_chapter_mastery.is_(True)),
+        )
+        .order_by(Test.created_at.desc())
+        .limit(1)
+    )
+    if published_test is not None:
+        return start_weekly_test(db, user, published_test.id, settings)
+
+    selected_specs = select_chapter_assessment_questions(
+        db,
+        student.id,
+        chapter.id,
+        desired_count=10,
+    )
+    now = _utcnow()
+    duration_mins = 20
+    max_marks = round(sum(m for _, m, _ in selected_specs), 2)
+    attempt = TestAttempt(
+        test_id=None,
+        student_id=student.id,
+        chapter_id=chapter.id,
+        attempt_mode="chapter_mastery",
+        started_at=now,
+        max_score=max_marks,
+        status="in_progress",
+    )
+    db.add(attempt)
+    db.flush()
+    for idx, (q, q_marks, q_role) in enumerate(selected_specs, start=1):
+        db.add(
+            TestAttemptQuestion(
+                attempt_id=attempt.id,
+                question_id=q.id,
+                order_index=idx,
+                marks=q_marks,
+                question_role=q_role,
+            )
+        )
+    record_attempt_question_exposures(db, attempt.id, student.id, context="chapter_assessment")
+    db.commit()
+    db.refresh(attempt)
+
+    attempt_num = (
+        db.scalar(
+            select(func.count(TestAttempt.id)).where(
+                TestAttempt.student_id == student.id,
+                TestAttempt.chapter_id == chapter.id,
+                TestAttempt.attempt_mode == "chapter_mastery",
+            )
+        )
+        or 1
+    )
+    return TestAttemptStartOut(
+        attempt_id=attempt.id,
+        test_id=None,
+        chapter_id=chapter.id,
+        is_chapter_mastery=True,
+        passing_threshold_pct=threshold,
+        attempt_number=int(attempt_num),
+        current_chapter_question_count=sum(1 for _, _, role in selected_specs if role == "current_chapter"),
+        revision_question_count=sum(1 for _, _, role in selected_specs if role == "revision"),
+        title=f"Chapter {chapter.chapter_number}: {chapter.title} Mastery Assessment",
+        duration_minutes=duration_mins,
+        total_marks=max_marks,
+        started_at=attempt.started_at,
+        remaining_seconds=duration_mins * 60,
+        questions=[_serialize_public_question(db, q, q_marks) for q, q_marks, _ in selected_specs],
     )
 
 
@@ -843,26 +1430,47 @@ def submit_weekly_test(
         raise HTTPException(status_code=403, detail="Cannot submit another student's attempt.")
     if attempt.status != "in_progress":
         raise HTTPException(status_code=409, detail="This test attempt has already been submitted.")
-    if attempt.test_id is None:
+    if attempt.test_id is None and attempt.attempt_mode != "chapter_mastery":
         raise HTTPException(status_code=400, detail="Invalid weekly test attempt.")
 
-    test = _get_or_404(db, Test, attempt.test_id, "Test")
-    tq_rows = list(
-        db.scalars(select(TestQuestion).where(TestQuestion.test_id == test.id).order_by(TestQuestion.order_index.asc())).all()
+    test: Optional[Test] = db.get(Test, attempt.test_id) if attempt.test_id else None
+    snap_rows = list(
+        db.scalars(
+            select(TestAttemptQuestion)
+            .where(TestAttemptQuestion.attempt_id == attempt.id)
+            .order_by(TestAttemptQuestion.order_index.asc())
+        ).all()
     )
-    tq_map = {tq.question_id: float(tq.marks) for tq in tq_rows}
+    if snap_rows:
+        q_specs = [(r.question_id, float(r.marks)) for r in snap_rows]
+    elif test is not None:
+        tq_rows = list(
+            db.scalars(
+                select(TestQuestion)
+                .where(TestQuestion.test_id == test.id)
+                .order_by(TestQuestion.order_index.asc())
+            ).all()
+        )
+        q_specs = [(tq.question_id, float(tq.marks)) for tq in tq_rows]
+    else:
+        raise HTTPException(status_code=400, detail="Assessment questions missing for this attempt.")
+
     submitted_map = {ans.question_id: ans for ans in payload.answers}
 
     now = _utcnow()
     total_score = 0.0
+    max_score_total = 0.0
     evaluated_count = 0
     correct_count = 0
     has_subjective_pending = False
     touched_concepts: List[uuid.UUID] = []
+    answer_outcomes = []
 
-    for q_id, q_marks in tq_map.items():
+    for q_id, q_marks in q_specs:
+        max_score_total += q_marks
         q = _get_or_404(db, Question, q_id, "Question")
         touched_concepts.append(q.concept_id)
+        con = db.get(Concept, q.concept_id)
         sub = submitted_map.get(q_id)
         sel_opt = sub.selected_option_id if sub else None
         ans_txt = sub.answer_text if sub else None
@@ -876,6 +1484,7 @@ def submit_weekly_test(
             evaluated_count += 1
             if is_corr:
                 correct_count += 1
+        answer_outcomes.append((q, con.chapter_id if con else None, is_corr))
 
         db.add(
             StudentAnswer(
@@ -893,14 +1502,34 @@ def submit_weekly_test(
 
     attempt.submitted_at = now
     attempt.total_score = round(total_score, 2)
-    attempt.max_score = float(test.total_marks)
+    attempt.max_score = round(max_score_total, 2)
     attempt.accuracy_pct = round((correct_count / evaluated_count) * 100.0, 2) if evaluated_count > 0 else 0.0
     attempt.status = "pending_review" if has_subjective_pending else "evaluated"
 
     db.flush()
+    record_answer_outcomes_exposure(
+        db,
+        attempt.id,
+        student.id,
+        answer_outcomes,
+        context="chapter_assessment" if attempt.attempt_mode == "chapter_mastery" else "weekly_test",
+        increment_exposure=False,
+    )
+    mastery_info = recalculate_chapter_mastery_from_attempt(
+        db,
+        attempt,
+        test=test,
+        default_threshold_pct=settings.chapter_mastery_passing_pct,
+    )
     _refresh_concept_performance(db, student.id, touched_concepts, settings)
     db.commit()
-    return _build_attempt_review(db, attempt, test.title)
+
+    review_title = test.title if test else "Chapter Mastery Assessment"
+    if test is None and attempt.chapter_id is not None:
+        ch = db.get(Chapter, attempt.chapter_id)
+        if ch:
+            review_title = f"Chapter {ch.chapter_number}: {ch.title} Mastery Assessment"
+    return _build_attempt_review(db, attempt, review_title, mastery_info=mastery_info)
 
 
 def get_student_attempt_review(
@@ -917,10 +1546,19 @@ def get_student_attempt_review(
         test = db.get(Test, attempt.test_id)
         if test:
             title = test.title
+    elif attempt.chapter_id:
+        ch = db.get(Chapter, attempt.chapter_id)
+        if ch:
+            title = f"Chapter {ch.chapter_number}: {ch.title} Mastery Assessment"
     return _build_attempt_review(db, attempt, title)
 
 
-def _build_attempt_review(db: Session, attempt: TestAttempt, title: str) -> TestAttemptReviewOut:
+def _build_attempt_review(
+    db: Session,
+    attempt: TestAttempt,
+    title: str,
+    mastery_info: Optional[dict] = None,
+) -> TestAttemptReviewOut:
     rows = db.execute(
         select(StudentAnswer, Question)
         .join(Question, StudentAnswer.question_id == Question.id)
@@ -928,16 +1566,25 @@ def _build_attempt_review(db: Session, attempt: TestAttempt, title: str) -> Test
         .order_by(StudentAnswer.answered_at.asc())
     ).all()
 
-    tq_marks = {}
-    if attempt.test_id:
-        tq_marks = {
-            tq.question_id: float(tq.marks)
-            for tq in db.scalars(select(TestQuestion).where(TestQuestion.test_id == attempt.test_id)).all()
-        }
+    test: Optional[Test] = db.get(Test, attempt.test_id) if attempt.test_id else None
+    snap_rows = list(
+        db.scalars(select(TestAttemptQuestion).where(TestAttemptQuestion.attempt_id == attempt.id)).all()
+    )
+    if snap_rows:
+        tq_marks = {sq.question_id: float(sq.marks) for sq in snap_rows}
+        tq_roles = {sq.question_id: sq.question_role for sq in snap_rows}
+    elif attempt.test_id:
+        tq_list = list(db.scalars(select(TestQuestion).where(TestQuestion.test_id == attempt.test_id)).all())
+        tq_marks = {tq.question_id: float(tq.marks) for tq in tq_list}
+        tq_roles = {tq.question_id: tq.question_role for tq in tq_list}
+    else:
+        tq_marks = {}
+        tq_roles = {}
 
     answer_outs: List[AnswerEvaluationOut] = []
     for ans, q in rows:
         max_m = tq_marks.get(q.id, float(q.marks))
+        q_role = tq_roles.get(q.id, "current_chapter")
         if q.question_type == "mcq":
             corr_opt = db.scalar(
                 select(QuestionOption).where(
@@ -956,6 +1603,7 @@ def _build_attempt_review(db: Session, attempt: TestAttempt, title: str) -> Test
                 question_id=q.id,
                 prompt=q.prompt,
                 question_type=q.question_type,  # type: ignore[arg-type]
+                question_role=q_role,  # type: ignore[arg-type]
                 selected_option_id=ans.selected_option_id,
                 answer_text=ans.answer_text,
                 is_correct=ans.is_correct,
@@ -967,9 +1615,66 @@ def _build_attempt_review(db: Session, attempt: TestAttempt, title: str) -> Test
             )
         )
 
+    is_mastery = is_chapter_mastery_assessment(test, attempt)
+    chapter_id = attempt.chapter_id or (test.chapter_id if test else None)
+    threshold = (
+        float(mastery_info["passing_threshold_pct"])
+        if mastery_info
+        else (float(test.passing_threshold_pct) if (test and test.passing_threshold_pct) else DEFAULT_PASSING_THRESHOLD_PCT)
+    )
+    next_unlocked = bool(mastery_info["next_chapter_unlocked"]) if mastery_info else False
+    next_id = mastery_info["next_chapter_id"] if mastery_info else None
+    next_title = mastery_info["next_chapter_title"] if mastery_info else None
+    if mastery_info is None and is_mastery and attempt.chapter_passed and chapter_id is not None:
+        ch = db.get(Chapter, chapter_id)
+        if ch is not None:
+            next_ch = db.scalar(
+                select(Chapter)
+                .where(
+                    Chapter.subject_id == ch.subject_id,
+                    Chapter.is_published.is_(True),
+                    Chapter.is_active.is_(True),
+                    Chapter.chapter_number > ch.chapter_number,
+                )
+                .order_by(Chapter.chapter_number.asc())
+                .limit(1)
+            )
+            if next_ch is not None:
+                next_scm = db.scalar(
+                    select(StudentChapterMastery).where(
+                        StudentChapterMastery.student_id == attempt.student_id,
+                        StudentChapterMastery.chapter_id == next_ch.id,
+                    )
+                )
+                if next_scm and next_scm.is_unlocked:
+                    next_unlocked = True
+                    next_id = next_ch.id
+                    next_title = next_ch.title
+
+    cur_q_count = sum(1 for a in answer_outs if a.question_role == "current_chapter")
+    rev_q_count = sum(1 for a in answer_outs if a.question_role == "revision")
+    cur_score = round(sum(a.marks_awarded for a in answer_outs if a.question_role == "current_chapter"), 2)
+    cur_max = round(sum(a.max_marks for a in answer_outs if a.question_role == "current_chapter"), 2)
+
     return TestAttemptReviewOut(
         attempt_id=attempt.id,
         test_id=attempt.test_id,
+        chapter_id=chapter_id,
+        is_chapter_mastery=is_mastery,
+        passing_threshold_pct=threshold,
+        chapter_mastery_pct=(
+            float(attempt.chapter_mastery_pct) if attempt.chapter_mastery_pct is not None else None
+        ),
+        chapter_passed=attempt.chapter_passed,
+        next_chapter_unlocked=next_unlocked,
+        next_chapter_id=next_id,
+        next_chapter_title=next_title,
+        current_chapter_question_count=cur_q_count,
+        revision_question_count=rev_q_count,
+        current_chapter_score=cur_score,
+        current_chapter_max_score=cur_max,
+        revision_score=float(attempt.revision_score or 0.0),
+        revision_max_score=float(attempt.revision_max_score or 0.0),
         title=title,
         status=attempt.status,
         started_at=attempt.started_at,

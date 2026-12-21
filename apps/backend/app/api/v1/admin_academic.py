@@ -36,7 +36,10 @@ from app.schemas.academic import (
     TeacherStudentAllocationOut,
 )
 from app.services import academic_service
-from app.services.syllabus_seed_service import initialize_cbse_class10_syllabus
+from app.services.syllabus_seed_service import (
+    expand_cbse_class10_curriculum,
+    initialize_cbse_class10_syllabus,
+)
 
 router = APIRouter(prefix="/admin", tags=["Admin Academic Management"])
 admin_guard = Depends(require_roles("admin"))
@@ -58,8 +61,13 @@ def update_class(class_id: uuid.UUID, payload: ClassUpdate, _: User = admin_guar
 
 
 @router.get("/subjects", response_model=List[SubjectOut])
-def list_subjects(class_id: Optional[uuid.UUID] = None, _: User = admin_guard, db: Session = Depends(get_db)):
-    return academic_service.list_subjects(db, class_id)
+def list_subjects(
+    class_id: Optional[uuid.UUID] = None,
+    include_archived: bool = False,
+    _: User = admin_guard,
+    db: Session = Depends(get_db),
+):
+    return academic_service.list_subjects(db, class_id, include_archived=include_archived)
 
 
 @router.post("/subjects", response_model=SubjectOut, status_code=status.HTTP_201_CREATED)
@@ -70,6 +78,16 @@ def create_subject(payload: SubjectCreate, _: User = admin_guard, db: Session = 
 @router.patch("/subjects/{subject_id}", response_model=SubjectOut)
 def update_subject(subject_id: uuid.UUID, payload: SubjectUpdate, _: User = admin_guard, db: Session = Depends(get_db)):
     return academic_service.update_subject(db, subject_id, payload)
+
+
+@router.post("/subjects/{subject_id}/archive", response_model=SubjectOut)
+def archive_subject(subject_id: uuid.UUID, _: User = admin_guard, db: Session = Depends(get_db)):
+    return academic_service.set_subject_active(db, subject_id, is_active=False)
+
+
+@router.post("/subjects/{subject_id}/restore", response_model=SubjectOut)
+def restore_subject(subject_id: uuid.UUID, _: User = admin_guard, db: Session = Depends(get_db)):
+    return academic_service.set_subject_active(db, subject_id, is_active=True)
 
 
 @router.get("/chapters", response_model=List[ChapterOut])
@@ -105,11 +123,35 @@ def update_concept(concept_id: uuid.UUID, payload: ConceptUpdate, _: User = admi
 @router.post("/syllabus/initialize-cbse-10/{class_id}", response_model=SyllabusInitOut)
 def seed_cbse_class10(
     class_id: uuid.UUID,
+    full: bool = False,
     current_user: User = admin_guard,
     db: Session = Depends(get_db),
 ):
     try:
-        return initialize_cbse_class10_syllabus(db, class_id, uploaded_by=current_user.id)
+        return initialize_cbse_class10_syllabus(
+            db,
+            class_id,
+            uploaded_by=current_user.id,
+            full_curriculum=full,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/syllabus/expand-cbse-10/{class_id}", response_model=SyllabusInitOut)
+def expand_cbse_class10(
+    class_id: uuid.UUID,
+    refresh_content: bool = False,
+    current_user: User = admin_guard,
+    db: Session = Depends(get_db),
+):
+    try:
+        return expand_cbse_class10_curriculum(
+            db,
+            class_id,
+            uploaded_by=current_user.id,
+            refresh_content=refresh_content,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

@@ -59,9 +59,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange(() => {
-      setLoading(true);
-      void loadBackendSession();
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!session) {
+        setUser(null);
+        setLoading(false);
+        return;
+      }
+      if (event !== 'TOKEN_REFRESHED') {
+        void loadBackendSession();
+      }
     });
 
     return () => subscription.unsubscribe();

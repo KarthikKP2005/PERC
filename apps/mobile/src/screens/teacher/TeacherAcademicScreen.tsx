@@ -119,13 +119,21 @@ export function TeacherAcademicScreen() {
                 description="Chapters added by your administrator for this subject will appear here."
               />
             ) : (
-              subjChapters.map((ch) => {
+              subjChapters.map((ch, idx) => {
               const chConcepts = bundle.concepts.filter((c) => c.chapter_id === ch.id);
+              const prevUnit = idx > 0 ? subjChapters[idx - 1].unit_name : null;
+              const showUnitHeader = Boolean(ch.unit_name) && ch.unit_name !== prevUnit;
               return (
-                <View
-                  key={ch.id}
-                  className="mb-3 rounded-2xl border border-slate-200 bg-white p-4"
-                >
+                <View key={ch.id}>
+                  {showUnitHeader ? (
+                    <View className="mb-2 mt-1 rounded-xl border border-slate-200 bg-slate-100 px-3 py-1.5">
+                      <Text className="text-[11px] font-bold uppercase text-slate-700">
+                        Unit {ch.unit_number ?? ''}: {ch.unit_name}
+                        {ch.unit_marks ? ` • ${ch.unit_marks} marks` : ''}
+                      </Text>
+                    </View>
+                  ) : null}
+                  <View className="mb-3 rounded-2xl border border-slate-200 bg-white p-4">
                   <Text className="text-sm font-bold text-slate-900">
                     Ch {ch.chapter_number}: {ch.title}
                   </Text>
@@ -161,6 +169,7 @@ export function TeacherAcademicScreen() {
                         </Pressable>
                       </View>
                     ))}
+                  </View>
                   </View>
                 </View>
               );

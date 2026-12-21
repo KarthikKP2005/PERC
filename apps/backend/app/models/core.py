@@ -1,6 +1,7 @@
+import re
 import uuid
 from datetime import date, datetime, timezone
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 
 from sqlalchemy import (
     Boolean,
@@ -19,6 +20,7 @@ from sqlalchemy.dialects.postgresql import ARRAY as PG_ARRAY, JSONB, UUID as PG_
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
+from app.services.curriculum_content_helpers import parse_revision_sections
 
 JSONType = JSON().with_variant(JSONB(), "postgresql")
 TextArrayType = JSON().with_variant(PG_ARRAY(Text()), "postgresql")
@@ -63,6 +65,8 @@ class StudentProfile(Base, TimestampMixin):
     user_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.id"), unique=True, nullable=False)
     class_id: Mapped[Optional[uuid.UUID]] = mapped_column(Uuid(as_uuid=True), ForeignKey("classes.id"), nullable=True)
     academic_year: Mapped[str] = mapped_column(String(20), nullable=False)
+    education_board: Mapped[str] = mapped_column(String(32), default="CBSE", nullable=False)
+    other_board_name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     batch_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     roll_number: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     joining_date: Mapped[date] = mapped_column(Date, default=date.today, nullable=False)
@@ -142,6 +146,48 @@ class StudentSubjectMapping(Base, TimestampMixin):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
 
+_UNIT_ROMAN_MAP = {
+    "I": 1,
+    "II": 2,
+    "III": 3,
+    "IV": 4,
+    "V": 5,
+    "VI": 6,
+    "VII": 7,
+    "VIII": 8,
+    "IX": 9,
+    "X": 10,
+}
+_UNIT_PATTERN = re.compile(
+    r"Unit\s+(I|II|III|IV|V|VI|VII|VIII|IX|X|\d+)\s*[—:\-]\s*([^\(\n]+?)\s*\((\d+)\s*marks?\)",
+    re.IGNORECASE,
+)
+
+
+def parse_chapter_unit_metadata(
+    learning_objectives: Any, glimpse: str
+) -> Tuple[Optional[int], Optional[str], Optional[int]]:
+    candidates: list[str] = []
+    if isinstance(learning_objectives, list):
+        candidates.extend(str(item) for item in learning_objectives)
+    if glimpse:
+        candidates.append(glimpse)
+    for text in candidates:
+        match = _UNIT_PATTERN.search(text)
+        if match:
+            raw_num = match.group(1).upper()
+            unit_num = _UNIT_ROMAN_MAP.get(raw_num)
+            if unit_num is None:
+                try:
+                    unit_num = int(raw_num)
+                except ValueError:
+                    unit_num = None
+            unit_name = match.group(2).strip()
+            unit_marks = int(match.group(3))
+            return unit_num, unit_name, unit_marks
+    return None, None, None
+
+
 class Chapter(Base, TimestampMixin):
     __tablename__ = "chapters"
     __table_args__ = (UniqueConstraint("subject_id", "chapter_number", name="uq_chapter_subject_num"),)
@@ -154,6 +200,18 @@ class Chapter(Base, TimestampMixin):
     learning_objectives: Mapped[list[Any]] = mapped_column(JSONType, default=list, nullable=False)
     is_published: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    @property
+    def unit_number(self) -> Optional[int]:
+        return parse_chapter_unit_metadata(self.learning_objectives, self.glimpse)[0]
+
+    @property
+    def unit_name(self) -> Optional[str]:
+        return parse_chapter_unit_metadata(self.learning_objectives, self.glimpse)[1]
+
+    @property
+    def unit_marks(self) -> Optional[int]:
+        return parse_chapter_unit_metadata(self.learning_objectives, self.glimpse)[2]
 
 
 class Concept(Base, TimestampMixin):
@@ -171,6 +229,22 @@ class Concept(Base, TimestampMixin):
     quick_revision_notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
     syllabus_status: Mapped[str] = mapped_column(String(32), default="active", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    @property
+    def important_points(self) -> list[str]:
+        return parse_revision_sections(self.quick_revision_notes)["important_points"]
+
+    @property
+    def quick_revision_bullets(self) -> list[str]:
+        return parse_revision_sections(self.quick_revision_notes)["quick_revision_bullets"]
+
+    @property
+    def common_mistakes(self) -> list[str]:
+        return parse_revision_sections(self.quick_revision_notes)["common_mistakes"]
+
+    @property
+    def exam_preparation(self) -> list[str]:
+        return parse_revision_sections(self.quick_revision_notes)["exam_preparation"]
 
 
 class ConceptTeachingProgress(Base, TimestampMixin):
@@ -250,6 +324,8 @@ class Test(Base, TimestampMixin):
     chapter_id: Mapped[Optional[uuid.UUID]] = mapped_column(Uuid(as_uuid=True), ForeignKey("chapters.id"), nullable=True)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     test_type: Mapped[str] = mapped_column(String(32), default="weekly", nullable=False)
+    is_chapter_mastery: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    passing_threshold_pct: Mapped[float] = mapped_column(Numeric(5, 2), default=80.0, nullable=False)
     total_marks: Mapped[float] = mapped_column(Numeric(8, 2), nullable=False)
     duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
     scheduled_start: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -266,6 +342,7 @@ class TestQuestion(Base, TimestampMixin):
     question_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("questions.id"), nullable=False)
     order_index: Mapped[int] = mapped_column(Integer, nullable=False)
     marks: Mapped[float] = mapped_column(Numeric(6, 2), default=1.0, nullable=False)
+    question_role: Mapped[str] = mapped_column(String(24), default="current_chapter", nullable=False)
 
 
 class TestAttempt(Base, TimestampMixin):
@@ -274,13 +351,93 @@ class TestAttempt(Base, TimestampMixin):
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     test_id: Mapped[Optional[uuid.UUID]] = mapped_column(Uuid(as_uuid=True), ForeignKey("tests.id"), nullable=True)
     student_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("student_profiles.id"), nullable=False)
+    chapter_id: Mapped[Optional[uuid.UUID]] = mapped_column(Uuid(as_uuid=True), ForeignKey("chapters.id"), nullable=True)
     attempt_mode: Mapped[str] = mapped_column(String(32), nullable=False)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     submitted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     total_score: Mapped[float] = mapped_column(Numeric(8, 2), default=0.0, nullable=False)
     max_score: Mapped[float] = mapped_column(Numeric(8, 2), default=0.0, nullable=False)
     accuracy_pct: Mapped[float] = mapped_column(Numeric(5, 2), default=0.0, nullable=False)
+    chapter_mastery_pct: Mapped[Optional[float]] = mapped_column(Numeric(5, 2), nullable=True)
+    chapter_passed: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    revision_score: Mapped[float] = mapped_column(Numeric(8, 2), default=0.0, nullable=False)
+    revision_max_score: Mapped[float] = mapped_column(Numeric(8, 2), default=0.0, nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="in_progress", nullable=False)
+
+
+class TestAttemptQuestion(Base):
+    __tablename__ = "test_attempt_questions"
+    __table_args__ = (UniqueConstraint("attempt_id", "question_id", name="uq_attempt_question_snap"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    attempt_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("test_attempts.id", ondelete="CASCADE"), nullable=False
+    )
+    question_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("questions.id"), nullable=False)
+    order_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    marks: Mapped[float] = mapped_column(Numeric(6, 2), default=1.0, nullable=False)
+    question_role: Mapped[str] = mapped_column(String(24), default="current_chapter", nullable=False)
+    exposure_recorded: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class StudentQuestionExposure(Base, TimestampMixin):
+    __tablename__ = "student_question_exposure"
+    __table_args__ = (UniqueConstraint("student_id", "question_id", name="uq_student_question_exposure"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    student_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("student_profiles.id", ondelete="CASCADE"), nullable=False
+    )
+    question_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("questions.id", ondelete="CASCADE"), nullable=False
+    )
+    chapter_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("chapters.id", ondelete="SET NULL"), nullable=True
+    )
+    concept_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("concepts.id", ondelete="SET NULL"), nullable=True
+    )
+    exposure_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_exposed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_answered_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_is_correct: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    total_correct_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_incorrect_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_exposure_context: Mapped[str] = mapped_column(String(32), default="practice", nullable=False)
+    last_attempt_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("test_attempts.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class StudentChapterMastery(Base, TimestampMixin):
+    __tablename__ = "student_chapter_mastery"
+    __table_args__ = (UniqueConstraint("student_id", "chapter_id", name="uq_student_chapter_mastery"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    student_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("student_profiles.id", ondelete="CASCADE"), nullable=False
+    )
+    subject_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("subjects.id", ondelete="CASCADE"), nullable=False
+    )
+    chapter_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("chapters.id", ondelete="CASCADE"), nullable=False
+    )
+    best_mastery_pct: Mapped[float] = mapped_column(Numeric(5, 2), default=0.0, nullable=False)
+    latest_mastery_pct: Mapped[Optional[float]] = mapped_column(Numeric(5, 2), nullable=True)
+    total_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    is_passed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_unlocked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    first_unlocked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    passed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_attempted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    latest_attempt_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("test_attempts.id", ondelete="SET NULL"), nullable=True
+    )
+    passed_attempt_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("test_attempts.id", ondelete="SET NULL"), nullable=True
+    )
 
 
 class StudentAnswer(Base, TimestampMixin):
@@ -425,8 +582,36 @@ class TopicDoubt(Base, TimestampMixin):
     answered_by_teacher_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("teacher_profiles.id"), nullable=True
     )
+    assigned_teacher_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("teacher_profiles.id"), nullable=True
+    )
     answered_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     student_read_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    origin_type: Mapped[str] = mapped_column(String(24), default="direct", nullable=False)
+    ai_session_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("ai_doubt_sessions.id"), nullable=True
+    )
+    escalated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_by_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id"), nullable=True
+    )
+    expired_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class TopicDoubtMessage(Base):
+    __tablename__ = "topic_doubt_messages"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    doubt_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("topic_doubts.id", ondelete="CASCADE"), nullable=False
+    )
+    sender_user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    sender_role: Mapped[str] = mapped_column(String(20), nullable=False)
+    message_text: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
 class AIDoubtSession(Base, TimestampMixin):

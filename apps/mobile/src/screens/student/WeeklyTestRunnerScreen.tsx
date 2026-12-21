@@ -1,14 +1,19 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
-import { startWeeklyTest, submitWeeklyTest, type TestAttemptStart } from '../../api/client';
+import {
+  startChapterAssessment,
+  startWeeklyTest,
+  submitWeeklyTest,
+  type TestAttemptStart,
+} from '../../api/client';
 import { ErrorState, LoadingState, ScreenContainer } from '../../components/StateViews';
 import type { PracticeStackParamList } from '../../navigation/PracticeStackNavigator';
 
 type Props = NativeStackScreenProps<PracticeStackParamList, 'WeeklyTestRunner'>;
 
 export function WeeklyTestRunnerScreen({ route, navigation }: Props) {
-  const { testId } = route.params;
+  const { testId, chapterId } = route.params;
   const [attempt, setAttempt] = useState<TestAttemptStart | null>(null);
   const [remaining, setRemaining] = useState(0);
   const [currentIdx, setCurrentIdx] = useState(0);
@@ -22,15 +27,17 @@ export function WeeklyTestRunnerScreen({ route, navigation }: Props) {
     setLoading(true);
     setError(null);
     try {
-      const started = await startWeeklyTest(testId);
+      const started = chapterId
+        ? await startChapterAssessment(chapterId)
+        : await startWeeklyTest(testId ?? '');
       setAttempt(started);
       setRemaining(started.remaining_seconds);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to start weekly test.');
+      setError(err instanceof Error ? err.message : 'Unable to start assessment.');
     } finally {
       setLoading(false);
     }
-  }, [testId]);
+  }, [chapterId, testId]);
 
   useEffect(() => {
     void load();
@@ -55,20 +62,29 @@ export function WeeklyTestRunnerScreen({ route, navigation }: Props) {
     }
   }, [attempt, submitting, selectedOptions, textAnswers, navigation]);
 
+  const handleSubmitRef = useRef(handleSubmit);
+  handleSubmitRef.current = handleSubmit;
+  const autoSubmittedRef = useRef(false);
+
+  const hasAttempt = Boolean(attempt);
   useEffect(() => {
-    if (!attempt || remaining <= 0) return;
+    autoSubmittedRef.current = false;
+  }, [attempt?.attempt_id]);
+
+  useEffect(() => {
+    if (!hasAttempt || remaining <= 0) return;
     const timer = setInterval(() => {
-      setRemaining((prev) => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          void handleSubmit();
-          return 0;
-        }
-        return prev - 1;
-      });
+      setRemaining((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
     return () => clearInterval(timer);
-  }, [attempt, remaining, handleSubmit]);
+  }, [hasAttempt, remaining > 0]);
+
+  useEffect(() => {
+    if (attempt && remaining === 0 && !submitting && !autoSubmittedRef.current) {
+      autoSubmittedRef.current = true;
+      void handleSubmitRef.current();
+    }
+  }, [attempt, remaining, submitting]);
 
   if (loading) return <LoadingState message="Preparing timed assessment..." />;
   if (error && !attempt) {
@@ -93,7 +109,16 @@ export function WeeklyTestRunnerScreen({ route, navigation }: Props) {
           </Text>
           <Text className="text-xs text-slate-500">
             Q {currentIdx + 1} of {attempt.questions.length} • {q.marks} mark(s)
+            {attempt.is_chapter_mastery
+              ? ` • Pass ≥${attempt.passing_threshold_pct ?? 80}%`
+              : ''}
           </Text>
+          {attempt.is_chapter_mastery && (attempt.revision_question_count ?? 0) > 0 ? (
+            <Text className="mt-0.5 text-[11px] font-medium text-brand-700">
+              Mix: {attempt.current_chapter_question_count ?? attempt.questions.length} current
+              chapter + {attempt.revision_question_count} cumulative revision
+            </Text>
+          ) : null}
         </View>
         <View className="rounded-xl bg-amber-100 px-3 py-1.5">
           <Text className="font-mono text-xs font-bold text-amber-900">

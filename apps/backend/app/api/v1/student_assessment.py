@@ -48,13 +48,24 @@ def list_student_tests(current_user: User = student_guard, db: Session = Depends
     return assessment_service.list_student_tests(db, current_user)
 
 
+@router.post("/chapters/{chapter_id}/assessment/start", response_model=TestAttemptStartOut)
+def start_chapter_assessment(
+    chapter_id: uuid.UUID,
+    current_user: User = student_guard,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    return assessment_service.start_chapter_assessment(db, current_user, chapter_id, settings)
+
+
 @router.post("/tests/{test_id}/start", response_model=TestAttemptStartOut)
 def start_weekly_test(
     test_id: uuid.UUID,
     current_user: User = student_guard,
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ):
-    return assessment_service.start_weekly_test(db, current_user, test_id)
+    return assessment_service.start_weekly_test(db, current_user, test_id, settings)
 
 
 @router.post("/tests/attempts/{attempt_id}/submit", response_model=TestAttemptReviewOut)

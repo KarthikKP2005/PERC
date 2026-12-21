@@ -44,6 +44,9 @@ class ChapterProgressOut(BaseModel):
     student_mastery_pct: float
     teaching_completed_concepts: int
     teaching_completion_pct: float
+    is_unlocked: bool = True
+    is_passed: bool = False
+    chapter_mastery_pct: float = 0.0
 
 
 class TestHistoryItemOut(BaseModel):
@@ -120,10 +123,26 @@ class WeakConceptDetailOut(BaseModel):
     scheduled_revision_date: Optional[date] = None
 
 
+class CumulativeRevisionQuestionOut(BaseModel):
+    question_id: uuid.UUID
+    concept_id: uuid.UUID
+    concept_title: str
+    chapter_id: uuid.UUID
+    chapter_number: int
+    chapter_title: str
+    subject_id: uuid.UUID
+    subject_name: str
+    prompt: str
+    difficulty: str
+    question_type: str
+    reason: str
+
+
 class WeakConceptsResponseOut(BaseModel):
     min_attempts_required: int
     weak_concepts: List[WeakConceptDetailOut]
     insufficient_data_concepts: List[ConceptMasteryBreakdownOut]
+    cumulative_revision_questions: List[CumulativeRevisionQuestionOut] = []
 
 
 class TeacherStudentAnalyticsOut(BaseModel):

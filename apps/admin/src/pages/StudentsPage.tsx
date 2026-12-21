@@ -6,6 +6,7 @@ import {
   listSubjects,
   mapStudentSubject,
   updateStudentStatus,
+  type EducationBoard,
   type SchoolClass,
   type StudentRecord,
   type Subject,
@@ -23,6 +24,8 @@ export function StudentsPage() {
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [classId, setClassId] = useState('');
+  const [educationBoard, setEducationBoard] = useState<EducationBoard>('CBSE');
+  const [otherBoardName, setOtherBoardName] = useState('');
   const [batchName, setBatchName] = useState('');
   const [parentName, setParentName] = useState('');
   const [parentEmail, setParentEmail] = useState('');
@@ -66,6 +69,10 @@ export function StudentsPage() {
       setError('Student name, valid email, and class are required.');
       return;
     }
+    if (educationBoard === 'OTHER' && otherBoardName.trim().length < 2) {
+      setError('Please enter the custom education board name (at least 2 characters).');
+      return;
+    }
     const targetClass = classes.find((c) => c.id === classId);
     try {
       setError(null);
@@ -75,6 +82,8 @@ export function StudentsPage() {
         phone: phone.trim() || undefined,
         class_id: classId,
         academic_year: targetClass?.academic_year ?? '2026-2027',
+        education_board: educationBoard,
+        other_board_name: educationBoard === 'OTHER' ? otherBoardName.trim() : undefined,
         batch_name: batchName.trim() || undefined,
         subject_ids: selectedSubjects,
         parent:
@@ -89,6 +98,8 @@ export function StudentsPage() {
       setFullName('');
       setEmail('');
       setPhone('');
+      setEducationBoard('CBSE');
+      setOtherBoardName('');
       setBatchName('');
       setParentName('');
       setParentEmail('');
@@ -154,6 +165,30 @@ export function StudentsPage() {
               </option>
             ))}
           </select>
+          <select
+            value={educationBoard}
+            onChange={(e) => {
+              const next = e.target.value as EducationBoard;
+              setEducationBoard(next);
+              if (next !== 'OTHER') setOtherBoardName('');
+            }}
+            className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            required
+          >
+            <option value="CBSE">Board: CBSE</option>
+            <option value="ICSE">Board: ICSE</option>
+            <option value="STATE_BOARD">Board: State Board</option>
+            <option value="OTHER">Board: Other</option>
+          </select>
+          {educationBoard === 'OTHER' && (
+            <input
+              value={otherBoardName}
+              onChange={(e) => setOtherBoardName(e.target.value)}
+              placeholder="Enter custom board name"
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              required
+            />
+          )}
           <input
             value={batchName}
             onChange={(e) => setBatchName(e.target.value)}
@@ -211,7 +246,7 @@ export function StudentsPage() {
             <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500">
               <tr>
                 <th className="px-4 py-3">Student</th>
-                <th className="px-4 py-3">Class & Batch</th>
+                <th className="px-4 py-3">Class & Board</th>
                 <th className="px-4 py-3">Parent</th>
                 <th className="px-4 py-3">Subjects</th>
                 <th className="px-4 py-3">Status</th>
@@ -225,7 +260,12 @@ export function StudentsPage() {
                     <p className="text-xs text-slate-500">{st.email}</p>
                   </td>
                   <td className="px-4 py-3 text-xs text-slate-600">
-                    {st.class_name ?? 'Unassigned'} {st.batch_name ? `• ${st.batch_name}` : ''}
+                    <div>
+                      {st.class_name ?? 'Unassigned'} {st.batch_name ? `• ${st.batch_name}` : ''}
+                    </div>
+                    <span className="mt-1 inline-block rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                      {st.board_display ?? st.education_board}
+                    </span>
                   </td>
                   <td className="px-4 py-3 text-xs text-slate-600">
                     {st.parent_names.length > 0 ? st.parent_names.join(', ') : 'Not linked'}

@@ -68,7 +68,20 @@ export interface ChapterItem {
   title: string;
   glimpse: string;
   learning_objectives: string[];
+  unit_number?: number | null;
+  unit_name?: string | null;
+  unit_marks?: number | null;
   is_published: boolean;
+  is_unlocked?: boolean;
+  is_passed?: boolean;
+  best_mastery_pct?: number;
+  latest_mastery_pct?: number | null;
+  total_attempts?: number;
+  passing_threshold_pct?: number;
+  latest_attempt_id?: string | null;
+  latest_attempt_status?: string | null;
+  first_unlocked_at?: string | null;
+  passed_at?: string | null;
 }
 
 export interface ConceptExample {
@@ -96,6 +109,10 @@ export interface ConceptItem {
   examples: ConceptExample[];
   formulas_definitions: (ConceptFormula | string)[];
   quick_revision_notes: string;
+  important_points?: string[];
+  quick_revision_bullets?: string[];
+  common_mistakes?: string[];
+  exam_preparation?: string[];
   syllabus_status: 'active' | 'enrichment' | 'archived';
   is_taught: boolean | null;
 }
@@ -117,6 +134,7 @@ export interface StudentChapterDetail {
   subject_name: string;
   concepts: ConceptItem[];
   materials: StudentMaterialItem[];
+  mastery?: ChapterItem | null;
 }
 
 export interface StudentConceptDetail {
@@ -164,8 +182,14 @@ export interface StudentTestSummary {
   subject_id: string;
   subject_name: string;
   chapter_id: string | null;
+  chapter_title?: string | null;
   title: string;
-  test_type: 'weekly' | 'practice' | 'diagnostic';
+  test_type: 'weekly' | 'practice' | 'diagnostic' | 'chapter_mastery';
+  is_chapter_mastery?: boolean;
+  passing_threshold_pct?: number;
+  is_unlocked?: boolean;
+  chapter_passed?: boolean | null;
+  best_mastery_pct?: number | null;
   total_marks: number;
   duration_minutes: number;
   latest_attempt_id: string | null;
@@ -176,7 +200,13 @@ export interface StudentTestSummary {
 
 export interface TestAttemptStart {
   attempt_id: string;
-  test_id: string;
+  test_id: string | null;
+  chapter_id?: string | null;
+  is_chapter_mastery?: boolean;
+  passing_threshold_pct?: number;
+  attempt_number?: number;
+  current_chapter_question_count?: number;
+  revision_question_count?: number;
   title: string;
   duration_minutes: number;
   total_marks: number;
@@ -189,6 +219,7 @@ export interface AnswerEvaluation {
   question_id: string;
   prompt: string;
   question_type: 'mcq' | 'numerical' | 'subjective';
+  question_role?: 'current_chapter' | 'revision';
   selected_option_id: string | null;
   answer_text: string | null;
   is_correct: boolean | null;
@@ -202,6 +233,20 @@ export interface AnswerEvaluation {
 export interface TestAttemptReview {
   attempt_id: string;
   test_id: string | null;
+  chapter_id?: string | null;
+  is_chapter_mastery?: boolean;
+  passing_threshold_pct?: number;
+  chapter_mastery_pct?: number | null;
+  chapter_passed?: boolean | null;
+  next_chapter_unlocked?: boolean;
+  next_chapter_id?: string | null;
+  next_chapter_title?: string | null;
+  current_chapter_question_count?: number;
+  revision_question_count?: number;
+  current_chapter_score?: number;
+  current_chapter_max_score?: number;
+  revision_score?: number;
+  revision_max_score?: number;
   title: string;
   status: string;
   started_at: string;
@@ -215,6 +260,9 @@ export interface TestAttemptReview {
 export interface TeacherQuestionItem {
   id: string;
   concept_id: string;
+  concept_title?: string | null;
+  chapter_id?: string | null;
+  chapter_title?: string | null;
   subject_id?: string | null;
   subject_name?: string | null;
   question_type: 'mcq' | 'numerical' | 'subjective';
@@ -228,12 +276,17 @@ export interface TeacherTestItem {
   subject_id: string;
   subject_name?: string | null;
   chapter_id: string | null;
+  chapter_title?: string | null;
   title: string;
   test_type: string;
   total_marks: number;
   duration_minutes: number;
   status: string;
   question_count: number;
+}
+
+export interface TeacherTestDetailItem extends TeacherTestItem {
+  questions: TeacherQuestionItem[];
 }
 
 export interface TeacherAttemptSummary {
@@ -287,6 +340,9 @@ export interface ChapterProgress {
   student_mastery_pct: number;
   teaching_completed_concepts: number;
   teaching_completion_pct: number;
+  is_unlocked?: boolean;
+  is_passed?: boolean;
+  chapter_mastery_pct?: number;
 }
 
 export interface TestHistoryItem {
@@ -355,10 +411,26 @@ export interface WeakConceptDetail {
   scheduled_revision_date: string | null;
 }
 
+export interface CumulativeRevisionQuestion {
+  question_id: string;
+  concept_id: string;
+  concept_title: string;
+  chapter_id: string;
+  chapter_number: number;
+  chapter_title: string;
+  subject_id: string;
+  subject_name: string;
+  prompt: string;
+  difficulty: string;
+  question_type: string;
+  reason: string;
+}
+
 export interface WeakConceptsResponse {
   min_attempts_required: number;
   weak_concepts: WeakConceptDetail[];
   insufficient_data_concepts: ConceptMasteryBreakdown[];
+  cumulative_revision_questions?: CumulativeRevisionQuestion[];
 }
 
 export interface TeacherAttemptAnswerItem {
@@ -477,6 +549,9 @@ export interface TeacherAssignedStudent {
   email: string;
   class_id: string | null;
   class_name: string | null;
+  education_board?: string;
+  other_board_name?: string | null;
+  board_display?: string;
   batch_name: string | null;
   subject_id: string;
   subject_name: string;
@@ -594,6 +669,8 @@ export const submitPracticeAnswer = (payload: {
   });
 
 export const fetchStudentTests = () => apiRequest<StudentTestSummary[]>('/student/tests');
+export const startChapterAssessment = (chapterId: string) =>
+  apiRequest<TestAttemptStart>(`/student/chapters/${chapterId}/assessment/start`, { method: 'POST' });
 export const startWeeklyTest = (testId: string) =>
   apiRequest<TestAttemptStart>(`/student/tests/${testId}/start`, { method: 'POST' });
 export const submitWeeklyTest = (
@@ -616,17 +693,64 @@ export const fetchTeacherQuestions = (subjectId?: string) =>
   apiRequest<TeacherQuestionItem[]>(
     subjectId ? `/teacher/questions?subject_id=${subjectId}` : '/teacher/questions',
   );
+export const createTeacherQuestion = (payload: {
+  concept_id: string;
+  question_type: 'mcq' | 'numerical' | 'subjective';
+  difficulty: 'easy' | 'medium' | 'hard';
+  prompt: string;
+  correct_answer?: Record<string, unknown>;
+  numeric_tolerance?: number;
+  explanation?: string;
+  marks?: number;
+  options?: { option_label: string; option_text: string; is_correct: boolean; order_index: number }[];
+}) =>
+  apiRequest<TeacherQuestionItem>('/teacher/questions', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 export const fetchTeacherTests = () => apiRequest<TeacherTestItem[]>('/teacher/tests');
+export const fetchTeacherTestDetail = (testId: string) =>
+  apiRequest<TeacherTestDetailItem>(`/teacher/tests/${testId}`);
 export const createTeacherTest = (payload: {
   subject_id: string;
   chapter_id?: string | null;
   title: string;
+  test_type?: 'weekly' | 'practice' | 'diagnostic' | 'chapter_mastery';
   duration_minutes: number;
+  status?: 'draft' | 'published';
   questions: { question_id: string; order_index: number; marks: number }[];
 }) =>
   apiRequest<TeacherTestItem>('/teacher/tests', {
     method: 'POST',
-    body: JSON.stringify({ ...payload, test_type: 'weekly', status: 'published' }),
+    body: JSON.stringify({
+      test_type: 'weekly',
+      status: 'published',
+      ...payload,
+    }),
+  });
+export const autoAssembleTeacherTest = (payload: {
+  subject_id: string;
+  chapter_id?: string | null;
+  title: string;
+  test_type?: 'weekly' | 'practice' | 'diagnostic' | 'chapter_mastery';
+  duration_minutes: number;
+  easy_count: number;
+  medium_count: number;
+  hard_count: number;
+  status?: 'draft' | 'published';
+}) =>
+  apiRequest<TeacherTestDetailItem>('/teacher/tests/auto-assemble', {
+    method: 'POST',
+    body: JSON.stringify({
+      test_type: 'weekly',
+      status: 'published',
+      ...payload,
+    }),
+  });
+export const updateTeacherTestStatus = (testId: string, status: 'draft' | 'published' | 'closed') =>
+  apiRequest<TeacherTestItem>(`/teacher/tests/${testId}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status }),
   });
 export const fetchTeacherTestAttempts = (testId: string) =>
   apiRequest<TeacherAttemptSummary[]>(`/teacher/tests/${testId}/attempts`);
@@ -713,10 +837,25 @@ export interface NotificationItem {
   created_at: string;
 }
 
+export type DoubtStatus = 'open' | 'answered' | 'resolved';
+export type DoubtOriginType = 'direct' | 'ai_escalation';
+
+export interface TopicDoubtMessageItem {
+  id: string;
+  doubt_id: string;
+  sender_user_id: string;
+  sender_name: string;
+  sender_role: 'student' | 'teacher';
+  message_text: string;
+  created_at: string;
+  is_initial_doubt: boolean;
+}
+
 export interface TopicDoubtItem {
   id: string;
   student_id: string;
   student_name: string;
+  student_email?: string | null;
   subject_id: string;
   subject_name: string;
   chapter_id: string;
@@ -724,12 +863,23 @@ export interface TopicDoubtItem {
   concept_id: string;
   concept_title: string;
   doubt_text: string;
-  status: 'open' | 'answered';
+  status: DoubtStatus;
   teacher_answer: string | null;
   answered_by_teacher_id: string | null;
   answered_by_teacher_name: string | null;
+  assigned_teacher_id?: string | null;
+  assigned_teacher_name?: string | null;
   answered_at: string | null;
   student_read_at: string | null;
+  origin_type?: DoubtOriginType;
+  ai_session_id?: string | null;
+  ai_session_title?: string | null;
+  escalated_at?: string | null;
+  resolved_at?: string | null;
+  resolved_by_name?: string | null;
+  is_expired?: boolean;
+  message_count?: number;
+  messages?: TopicDoubtMessageItem[];
   created_at: string;
 }
 
@@ -760,19 +910,40 @@ export const fetchStudentDoubts = (conceptId?: string) =>
     conceptId ? `/student/doubts?concept_id=${conceptId}` : '/student/doubts',
   );
 
+export const fetchStudentDoubtDetail = (doubtId: string) =>
+  apiRequest<TopicDoubtItem>(`/student/doubts/${doubtId}`);
+
+export const sendStudentDoubtMessage = (doubtId: string, messageText: string) =>
+  apiRequest<TopicDoubtItem>(`/student/doubts/${doubtId}/messages`, {
+    method: 'POST',
+    body: JSON.stringify({ message_text: messageText }),
+  });
+
 export const markStudentDoubtRead = (doubtId: string) =>
   apiRequest<TopicDoubtItem>(`/student/doubts/${doubtId}/read`, { method: 'POST' });
 
-export const fetchTeacherDoubts = (statusFilter?: 'open' | 'answered') =>
+export const fetchTeacherDoubts = (statusFilter?: DoubtStatus) =>
   apiRequest<TopicDoubtItem[]>(
     statusFilter ? `/teacher/doubts?status_filter=${statusFilter}` : '/teacher/doubts',
   );
 
-export const answerTeacherDoubt = (doubtId: string, answerText: string) =>
+export const fetchTeacherDoubtDetail = (doubtId: string) =>
+  apiRequest<TopicDoubtItem>(`/teacher/doubts/${doubtId}`);
+
+export const answerTeacherDoubt = (doubtId: string, answerText: string, markResolved = false) =>
   apiRequest<TopicDoubtItem>(`/teacher/doubts/${doubtId}/answer`, {
     method: 'POST',
-    body: JSON.stringify({ answer_text: answerText }),
+    body: JSON.stringify({ answer_text: answerText, mark_resolved: markResolved }),
   });
+
+export const sendTeacherDoubtMessage = (doubtId: string, messageText: string) =>
+  apiRequest<TopicDoubtItem>(`/teacher/doubts/${doubtId}/messages`, {
+    method: 'POST',
+    body: JSON.stringify({ message_text: messageText }),
+  });
+
+export const resolveTeacherDoubt = (doubtId: string) =>
+  apiRequest<TopicDoubtItem>(`/teacher/doubts/${doubtId}/resolve`, { method: 'POST' });
 
 export interface AIDoubtMessageItem {
   id: string;

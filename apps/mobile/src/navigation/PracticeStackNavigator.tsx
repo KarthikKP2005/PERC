@@ -11,7 +11,7 @@ export type PracticeStackParamList = {
     conceptTitle: string;
     difficulty: 'all' | 'easy' | 'medium' | 'hard';
   };
-  WeeklyTestRunner: { testId: string };
+  WeeklyTestRunner: { testId?: string; chapterId?: string };
   TestResult: { attemptId: string };
 };
 

@@ -3,7 +3,7 @@ from typing import List, Optional
 import uuid
 
 from fastapi import HTTPException, status
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, or_, select, tuple_, update
 from sqlalchemy.orm import Session
 
 from app.analytics.service import get_student_progress
@@ -15,6 +15,7 @@ from app.automation.service import (
 )
 from app.core.config import Settings
 from app.models import (
+    AIDoubtSession,
     AcademicCalendar,
     Assignment,
     Attendance,
@@ -35,11 +36,14 @@ from app.models import (
     TeacherStudentMapping,
     Test,
     TestAttempt,
+    TestAttemptQuestion,
     TestQuestion,
     TopicDoubt,
+    TopicDoubtMessage,
     User,
     WeeklyReport,
 )
+from app.services.chapter_mastery_service import require_chapter_unlocked
 from app.schemas.engagement import (
     AttendanceBatchIn,
     AttendanceOut,
@@ -55,6 +59,8 @@ from app.schemas.engagement import (
     TeacherReminderIn,
     TopicDoubtAnswerIn,
     TopicDoubtCreateIn,
+    TopicDoubtMessageCreateIn,
+    TopicDoubtMessageOut,
     TopicDoubtOut,
     WeeklyReportOut,
 )
@@ -64,6 +70,12 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
 def _require_teacher(db: Session, user: User) -> TeacherProfile:
     tp = db.scalar(select(TeacherProfile).where(TeacherProfile.user_id == user.id))
     if tp is None:
@@ -71,16 +83,25 @@ def _require_teacher(db: Session, user: User) -> TeacherProfile:
     return tp
 
 
-def _verify_teacher_assigned_student(db: Session, teacher_id: uuid.UUID, student_id: uuid.UUID) -> None:
-    assigned = db.scalar(
-        select(TeacherStudentMapping).where(
-            TeacherStudentMapping.teacher_id == teacher_id,
-            TeacherStudentMapping.student_id == student_id,
-            TeacherStudentMapping.is_active.is_(True),
-        )
+def _verify_teacher_assigned_student(
+    db: Session,
+    teacher_id: uuid.UUID,
+    student_id: uuid.UUID,
+    subject_id: Optional[uuid.UUID] = None,
+) -> None:
+    stmt = select(TeacherStudentMapping).where(
+        TeacherStudentMapping.teacher_id == teacher_id,
+        TeacherStudentMapping.student_id == student_id,
+        TeacherStudentMapping.is_active.is_(True),
     )
+    if subject_id is not None:
+        stmt = stmt.where(TeacherStudentMapping.subject_id == subject_id)
+    assigned = db.scalar(stmt)
     if assigned is None:
-        raise HTTPException(status_code=403, detail="Student is not assigned to you.")
+        raise HTTPException(
+            status_code=403,
+            detail="Student is not assigned to you for this subject." if subject_id is not None else "Student is not assigned to you.",
+        )
 
 
 def _require_parent_for_student(db: Session, user: User, student_id: uuid.UUID) -> ParentProfile:
@@ -114,7 +135,13 @@ def get_teacher_attempt_detail(
 
     student = db.get(StudentProfile, attempt.student_id)
     stu_user = db.get(User, student.user_id) if student else None
-    tq_marks = {
+    snap_marks = {
+        sq.question_id: float(sq.marks)
+        for sq in db.scalars(
+            select(TestAttemptQuestion).where(TestAttemptQuestion.attempt_id == attempt.id)
+        ).all()
+    }
+    tq_marks = snap_marks or {
         tq.question_id: float(tq.marks)
         for tq in db.scalars(select(TestQuestion).where(TestQuestion.test_id == test.id)).all()
     }
@@ -406,7 +433,7 @@ def get_parent_child_detail(
         else None
     )
 
-    completed_chapters = sum(1 for ch in progress.chapter_progress if ch.teaching_completion_pct >= 100.0)
+    completed_chapters = sum(1 for ch in progress.chapter_progress if ch.is_passed)
     strong_concepts = [c.concept_title for c in progress.concept_mastery if c.mastery_status == "strong"]
     weak_concepts = [
         c.concept_title
@@ -629,15 +656,20 @@ DOUBT_EXPIRY_HOURS = 3
 
 
 def _prune_expired_doubts_and_notifications(db: Session) -> datetime:
-    """Remove doubts 3 hours after being replied or marked read, and read notifications >3h."""
-    cutoff = _utcnow() - timedelta(hours=DOUBT_EXPIRY_HOURS)
-    deleted_doubts = db.execute(
-        delete(TopicDoubt).where(
+    """Soft-expire doubts 3 hours after reply, resolution, or student read; prune read notifications >3h."""
+    now = _utcnow()
+    cutoff = now - timedelta(hours=DOUBT_EXPIRY_HOURS)
+    expired_doubts = db.execute(
+        update(TopicDoubt)
+        .where(
+            TopicDoubt.expired_at.is_(None),
             or_(
                 TopicDoubt.answered_at <= cutoff,
                 TopicDoubt.student_read_at <= cutoff,
-            )
+                TopicDoubt.resolved_at <= cutoff,
+            ),
         )
+        .values(expired_at=now)
     )
     deleted_notifs = db.execute(
         delete(Notification).where(
@@ -645,7 +677,7 @@ def _prune_expired_doubts_and_notifications(db: Session) -> datetime:
             Notification.updated_at <= cutoff,
         )
     )
-    if (deleted_doubts.rowcount or 0) > 0 or (deleted_notifs.rowcount or 0) > 0:
+    if (expired_doubts.rowcount or 0) > 0 or (deleted_notifs.rowcount or 0) > 0:
         db.commit()
     return cutoff
 
@@ -725,88 +757,251 @@ def send_teacher_reminder(
 
 
 # ------------------------------------------------------------------------------
-# Topic Doubt Clearance (Student -> Teacher -> Admin)
+# Topic Doubt Clearance (Student -> Teacher Thread & Admin Monitoring)
 # ------------------------------------------------------------------------------
+def _is_doubt_expired(doubt: TopicDoubt, cutoff: datetime) -> bool:
+    if doubt.expired_at is not None:
+        return True
+    for ts in (doubt.answered_at, doubt.student_read_at, doubt.resolved_at):
+        norm = _as_utc(ts)
+        if norm is not None and norm <= cutoff:
+            return True
+    return False
+
+
+def _active_doubt_queue_clauses(cutoff: datetime):
+    return (
+        TopicDoubt.expired_at.is_(None),
+        or_(TopicDoubt.answered_at.is_(None), TopicDoubt.answered_at > cutoff),
+        or_(TopicDoubt.student_read_at.is_(None), TopicDoubt.student_read_at > cutoff),
+        or_(TopicDoubt.resolved_at.is_(None), TopicDoubt.resolved_at > cutoff),
+    )
+
+
 def _serialize_doubts(db: Session, rows: List[TopicDoubt]) -> List[TopicDoubtOut]:
     if not rows:
         return []
+    cutoff = _utcnow() - timedelta(hours=DOUBT_EXPIRY_HOURS)
+    doubt_ids = [r.id for r in rows]
     student_ids = {r.student_id for r in rows}
     subject_ids = {r.subject_id for r in rows}
     chapter_ids = {r.chapter_id for r in rows}
     concept_ids = {r.concept_id for r in rows}
-    teacher_ids = {r.answered_by_teacher_id for r in rows if r.answered_by_teacher_id is not None}
+    teacher_ids = {
+        tid
+        for r in rows
+        for tid in (r.answered_by_teacher_id, r.assigned_teacher_id)
+        if tid is not None
+    }
+    ai_session_ids = {r.ai_session_id for r in rows if r.ai_session_id is not None}
 
-    stu_names = dict(
-        db.execute(
-            select(StudentProfile.id, User.full_name)
-            .join(User, StudentProfile.user_id == User.id)
-            .where(StudentProfile.id.in_(student_ids))
-        ).all()
-    )
+    stu_rows = db.execute(
+        select(StudentProfile.id, User.id, User.full_name, User.email)
+        .join(User, StudentProfile.user_id == User.id)
+        .where(StudentProfile.id.in_(student_ids))
+    ).all()
+    stu_info = {sid: (uid, name, email) for sid, uid, name, email in stu_rows}
+
     subj_names = dict(db.execute(select(Subject.id, Subject.name).where(Subject.id.in_(subject_ids))).all())
     chap_names = dict(db.execute(select(Chapter.id, Chapter.title).where(Chapter.id.in_(chapter_ids))).all())
     con_names = dict(db.execute(select(Concept.id, Concept.title).where(Concept.id.in_(concept_ids))).all())
-    tea_names = (
-        dict(
-            db.execute(
-                select(TeacherProfile.id, User.full_name)
-                .join(User, TeacherProfile.user_id == User.id)
-                .where(TeacherProfile.id.in_(teacher_ids))
-            ).all()
-        )
+
+    tea_rows = (
+        db.execute(
+            select(TeacherProfile.id, User.id, User.full_name)
+            .join(User, TeacherProfile.user_id == User.id)
+            .where(TeacherProfile.id.in_(teacher_ids))
+        ).all()
         if teacher_ids
+        else []
+    )
+    tea_info = {tid: (uid, name) for tid, uid, name in tea_rows}
+
+    ai_titles = (
+        dict(db.execute(select(AIDoubtSession.id, AIDoubtSession.title).where(AIDoubtSession.id.in_(ai_session_ids))).all())
+        if ai_session_ids
         else {}
     )
 
-    return [
-        TopicDoubtOut(
-            id=r.id,
-            student_id=r.student_id,
-            student_name=stu_names.get(r.student_id, "Student"),
-            subject_id=r.subject_id,
-            subject_name=subj_names.get(r.subject_id, ""),
-            chapter_id=r.chapter_id,
-            chapter_title=chap_names.get(r.chapter_id, ""),
-            concept_id=r.concept_id,
-            concept_title=con_names.get(r.concept_id, ""),
-            doubt_text=r.doubt_text,
-            status=r.status,  # type: ignore[arg-type]
-            teacher_answer=r.teacher_answer,
-            answered_by_teacher_id=r.answered_by_teacher_id,
-            answered_by_teacher_name=(
-                tea_names.get(r.answered_by_teacher_id) if r.answered_by_teacher_id else None
-            ),
-            answered_at=r.answered_at,
-            student_read_at=r.student_read_at,
-            created_at=r.created_at,
+    msg_rows = list(
+        db.scalars(
+            select(TopicDoubtMessage)
+            .where(TopicDoubtMessage.doubt_id.in_(doubt_ids))
+            .order_by(TopicDoubtMessage.created_at.asc(), TopicDoubtMessage.id.asc())
+        ).all()
+    )
+
+    user_ids = {r.resolved_by_user_id for r in rows if r.resolved_by_user_id is not None} | {
+        m.sender_user_id for m in msg_rows
+    }
+    user_names = (
+        dict(db.execute(select(User.id, User.full_name).where(User.id.in_(user_ids))).all())
+        if user_ids
+        else {}
+    )
+
+    msgs_by_doubt: dict[uuid.UUID, List[TopicDoubtMessage]] = {}
+    for m in msg_rows:
+        msgs_by_doubt.setdefault(m.doubt_id, []).append(m)
+
+    results: List[TopicDoubtOut] = []
+    for r in rows:
+        stu_uid, stu_name, stu_email = stu_info.get(r.student_id, (r.student_id, "Student", None))
+        ans_tid = r.answered_by_teacher_id
+        ans_uid, ans_name = tea_info.get(ans_tid, (None, None)) if ans_tid else (None, None)
+        asgn_tid = r.assigned_teacher_id or r.answered_by_teacher_id
+        _, asgn_name = tea_info.get(asgn_tid, (None, None)) if asgn_tid else (None, None)
+
+        thread: List[TopicDoubtMessageOut] = [
+            TopicDoubtMessageOut(
+                id=r.id,
+                doubt_id=r.id,
+                sender_user_id=stu_uid,
+                sender_name=stu_name,
+                sender_role="student",
+                message_text=r.doubt_text,
+                created_at=r.created_at,
+                is_initial_doubt=True,
+            )
+        ]
+
+        stored_msgs = msgs_by_doubt.get(r.id, [])
+        if stored_msgs:
+            for m in stored_msgs:
+                thread.append(
+                    TopicDoubtMessageOut(
+                        id=m.id,
+                        doubt_id=m.doubt_id,
+                        sender_user_id=m.sender_user_id,
+                        sender_name=user_names.get(m.sender_user_id, m.sender_role.title()),
+                        sender_role=m.sender_role,  # type: ignore[arg-type]
+                        message_text=m.message_text,
+                        created_at=m.created_at,
+                        is_initial_doubt=False,
+                    )
+                )
+        elif r.teacher_answer and r.teacher_answer.strip():
+            # Legacy single-answer doubt created prior to topic_doubt_messages
+            thread.append(
+                TopicDoubtMessageOut(
+                    id=r.id,
+                    doubt_id=r.id,
+                    sender_user_id=ans_uid or r.id,
+                    sender_name=ans_name or "Teacher",
+                    sender_role="teacher",
+                    message_text=r.teacher_answer,
+                    created_at=r.answered_at or r.updated_at or r.created_at,
+                    is_initial_doubt=False,
+                )
+            )
+
+        results.append(
+            TopicDoubtOut(
+                id=r.id,
+                student_id=r.student_id,
+                student_name=stu_name,
+                student_email=stu_email,
+                subject_id=r.subject_id,
+                subject_name=subj_names.get(r.subject_id, ""),
+                chapter_id=r.chapter_id,
+                chapter_title=chap_names.get(r.chapter_id, ""),
+                concept_id=r.concept_id,
+                concept_title=con_names.get(r.concept_id, ""),
+                doubt_text=r.doubt_text,
+                status=r.status,  # type: ignore[arg-type]
+                teacher_answer=r.teacher_answer,
+                answered_by_teacher_id=r.answered_by_teacher_id,
+                answered_by_teacher_name=ans_name,
+                assigned_teacher_id=asgn_tid,
+                assigned_teacher_name=asgn_name,
+                answered_at=r.answered_at,
+                student_read_at=r.student_read_at,
+                origin_type=r.origin_type,  # type: ignore[arg-type]
+                ai_session_id=r.ai_session_id,
+                ai_session_title=ai_titles.get(r.ai_session_id) if r.ai_session_id else None,
+                escalated_at=r.escalated_at,
+                resolved_at=r.resolved_at,
+                resolved_by_user_id=r.resolved_by_user_id,
+                resolved_by_name=(
+                    user_names.get(r.resolved_by_user_id) if r.resolved_by_user_id else None
+                ),
+                expired_at=r.expired_at,
+                is_expired=_is_doubt_expired(r, cutoff),
+                message_count=len(thread),
+                messages=thread,
+                created_at=r.created_at,
+            )
         )
-        for r in rows
-    ]
+    return results
+
+
+def _active_teacher_mappings_for_doubt(
+    db: Session, student_id: uuid.UUID, subject_id: uuid.UUID
+) -> List[tuple[uuid.UUID, uuid.UUID]]:
+    rows = list(
+        db.execute(
+            select(TeacherProfile.id, TeacherProfile.user_id)
+            .join(TeacherStudentMapping, TeacherStudentMapping.teacher_id == TeacherProfile.id)
+            .where(
+                TeacherStudentMapping.student_id == student_id,
+                TeacherStudentMapping.subject_id == subject_id,
+                TeacherStudentMapping.is_active.is_(True),
+            )
+            .order_by(TeacherStudentMapping.created_at.asc())
+        ).all()
+    )
+    if rows:
+        return [(tid, uid) for tid, uid in rows]
+    fallback = list(
+        db.execute(
+            select(TeacherProfile.id, TeacherProfile.user_id)
+            .join(TeacherStudentMapping, TeacherStudentMapping.teacher_id == TeacherProfile.id)
+            .where(
+                TeacherStudentMapping.student_id == student_id,
+                TeacherStudentMapping.is_active.is_(True),
+            )
+            .order_by(TeacherStudentMapping.created_at.asc())
+        ).all()
+    )
+    return [(tid, uid) for tid, uid in fallback]
 
 
 def create_student_doubt(
-    db: Session, user: User, payload: TopicDoubtCreateIn, settings: Settings
+    db: Session,
+    user: User,
+    payload: TopicDoubtCreateIn,
+    settings: Settings,
+    origin_type: str = "direct",
+    ai_session_id: Optional[uuid.UUID] = None,
+    escalated_at: Optional[datetime] = None,
 ) -> TopicDoubtOut:
     student = db.scalar(select(StudentProfile).where(StudentProfile.user_id == user.id))
     if student is None:
         raise HTTPException(status_code=403, detail="Student profile not linked.")
 
     concept = db.get(Concept, payload.concept_id)
-    if concept is None or not concept.is_active:
-        raise HTTPException(status_code=404, detail="Concept not found.")
+    if concept is None or not concept.is_active or concept.syllabus_status == "archived":
+        raise HTTPException(status_code=404, detail="Concept not found or archived.")
     chapter = db.get(Chapter, concept.chapter_id)
     if chapter is None or not chapter.is_active or not chapter.is_published:
         raise HTTPException(status_code=404, detail="Chapter is not published.")
 
     enrolled = db.scalar(
-        select(StudentSubjectMapping.id).where(
+        select(StudentSubjectMapping.id)
+        .join(Subject, StudentSubjectMapping.subject_id == Subject.id)
+        .where(
             StudentSubjectMapping.student_id == student.id,
             StudentSubjectMapping.subject_id == chapter.subject_id,
             StudentSubjectMapping.is_active.is_(True),
+            Subject.is_active.is_(True),
         )
     )
     if enrolled is None:
-        raise HTTPException(status_code=403, detail="You are not enrolled in this subject.")
+        raise HTTPException(status_code=403, detail="You are not enrolled in an active subject for this chapter.")
+    require_chapter_unlocked(db, student.id, chapter.id, settings.chapter_mastery_passing_pct)
+
+    teacher_mappings = _active_teacher_mappings_for_doubt(db, student.id, chapter.subject_id)
+    primary_teacher_id = teacher_mappings[0][0] if teacher_mappings else None
 
     doubt = TopicDoubt(
         student_id=student.id,
@@ -815,30 +1010,33 @@ def create_student_doubt(
         concept_id=concept.id,
         doubt_text=payload.doubt_text.strip(),
         status="open",
+        assigned_teacher_id=primary_teacher_id,
+        origin_type=origin_type,
+        ai_session_id=ai_session_id,
+        escalated_at=escalated_at,
     )
     db.add(doubt)
     db.flush()
 
-    teacher_user_ids = list(
-        db.scalars(
-            select(TeacherProfile.user_id)
-            .join(TeacherStudentMapping, TeacherStudentMapping.teacher_id == TeacherProfile.id)
-            .where(
-                TeacherStudentMapping.student_id == student.id,
-                TeacherStudentMapping.subject_id == chapter.subject_id,
-                TeacherStudentMapping.is_active.is_(True),
-            )
-        ).all()
-    )
     dispatcher = NotificationDispatcher(settings)
-    for t_uid in set(teacher_user_ids):
+    notif_title = (
+        f"Escalated AI Doubt on {concept.title}"
+        if origin_type == "ai_escalation"
+        else f"New Doubt on {concept.title}"
+    )
+    for _, t_uid in teacher_mappings:
         dispatcher.send_in_app(
             db,
             t_uid,
             "new_topic_doubt",
-            f"New Doubt on {concept.title}",
+            notif_title,
             f"{user.full_name}: {doubt.doubt_text}",
-            {"doubt_id": str(doubt.id), "concept_id": str(concept.id), "student_id": str(student.id)},
+            {
+                "doubt_id": str(doubt.id),
+                "concept_id": str(concept.id),
+                "student_id": str(student.id),
+                "origin_type": origin_type,
+            },
         )
 
     db.commit()
@@ -855,13 +1053,83 @@ def list_student_doubts(
     cutoff = _prune_expired_doubts_and_notifications(db)
     stmt = select(TopicDoubt).where(
         TopicDoubt.student_id == student.id,
-        or_(TopicDoubt.answered_at.is_(None), TopicDoubt.answered_at > cutoff),
-        or_(TopicDoubt.student_read_at.is_(None), TopicDoubt.student_read_at > cutoff),
+        *_active_doubt_queue_clauses(cutoff),
     )
     if concept_id is not None:
         stmt = stmt.where(TopicDoubt.concept_id == concept_id)
     rows = list(db.scalars(stmt.order_by(TopicDoubt.created_at.desc()).limit(50)).all())
     return _serialize_doubts(db, rows)
+
+
+def get_student_doubt_detail(db: Session, user: User, doubt_id: uuid.UUID) -> TopicDoubtOut:
+    student = db.scalar(select(StudentProfile).where(StudentProfile.user_id == user.id))
+    if student is None:
+        raise HTTPException(status_code=403, detail="Student profile not linked.")
+    cutoff = _prune_expired_doubts_and_notifications(db)
+    doubt = db.get(TopicDoubt, doubt_id)
+    if doubt is None:
+        raise HTTPException(status_code=404, detail="Doubt not found.")
+    if doubt.student_id != student.id:
+        raise HTTPException(status_code=403, detail="Cannot access another student's doubt.")
+    if _is_doubt_expired(doubt, cutoff):
+        raise HTTPException(status_code=404, detail="Doubt has expired from your active queue.")
+    return _serialize_doubts(db, [doubt])[0]
+
+
+def send_student_doubt_message(
+    db: Session,
+    user: User,
+    doubt_id: uuid.UUID,
+    payload: TopicDoubtMessageCreateIn,
+    settings: Settings,
+) -> TopicDoubtOut:
+    student = db.scalar(select(StudentProfile).where(StudentProfile.user_id == user.id))
+    if student is None:
+        raise HTTPException(status_code=403, detail="Student profile not linked.")
+    cutoff = _prune_expired_doubts_and_notifications(db)
+    doubt = db.get(TopicDoubt, doubt_id)
+    if doubt is None:
+        raise HTTPException(status_code=404, detail="Doubt not found.")
+    if doubt.student_id != student.id:
+        raise HTTPException(status_code=403, detail="Cannot reply to another student's doubt.")
+    if _is_doubt_expired(doubt, cutoff):
+        raise HTTPException(status_code=400, detail="This doubt has expired from your active queue.")
+    if doubt.status == "resolved":
+        raise HTTPException(status_code=400, detail="This doubt has already been marked resolved.")
+
+    clean_text = payload.message_text.strip()
+    if not clean_text:
+        raise HTTPException(status_code=422, detail="Message cannot be blank.")
+
+    msg = TopicDoubtMessage(
+        doubt_id=doubt.id,
+        sender_user_id=user.id,
+        sender_role="student",
+        message_text=clean_text,
+        created_at=_utcnow(),
+    )
+    db.add(msg)
+    doubt.status = "open"
+    doubt.answered_at = None
+    doubt.student_read_at = None
+    doubt.expired_at = None
+
+    con = db.get(Concept, doubt.concept_id)
+    con_title = con.title if con else "your topic"
+    dispatcher = NotificationDispatcher(settings)
+    for _, t_uid in _active_teacher_mappings_for_doubt(db, doubt.student_id, doubt.subject_id):
+        dispatcher.send_in_app(
+            db,
+            t_uid,
+            "topic_doubt_followup",
+            f"Follow-up Doubt on {con_title}",
+            f"{user.full_name}: {clean_text}",
+            {"doubt_id": str(doubt.id), "concept_id": str(doubt.concept_id), "student_id": str(student.id)},
+        )
+
+    db.commit()
+    db.refresh(doubt)
+    return _serialize_doubts(db, [doubt])[0]
 
 
 def mark_student_doubt_read(
@@ -870,11 +1138,14 @@ def mark_student_doubt_read(
     student = db.scalar(select(StudentProfile).where(StudentProfile.user_id == user.id))
     if student is None:
         raise HTTPException(status_code=403, detail="Student profile not linked.")
+    cutoff = _prune_expired_doubts_and_notifications(db)
     doubt = db.get(TopicDoubt, doubt_id)
     if doubt is None:
         raise HTTPException(status_code=404, detail="Doubt not found.")
     if doubt.student_id != student.id:
         raise HTTPException(status_code=403, detail="Cannot update another student's doubt.")
+    if _is_doubt_expired(doubt, cutoff):
+        raise HTTPException(status_code=404, detail="Doubt has expired from your active queue.")
     if doubt.student_read_at is None:
         doubt.student_read_at = _utcnow()
         db.commit()
@@ -886,26 +1157,37 @@ def list_teacher_doubts(
     db: Session, user: User, status_filter: Optional[str] = None
 ) -> List[TopicDoubtOut]:
     tp = _require_teacher(db, user)
-    assigned_students = set(
-        db.scalars(
-            select(TeacherStudentMapping.student_id).where(
+    assigned_pairs = list(
+        db.execute(
+            select(TeacherStudentMapping.student_id, TeacherStudentMapping.subject_id).where(
                 TeacherStudentMapping.teacher_id == tp.id,
                 TeacherStudentMapping.is_active.is_(True),
             )
         ).all()
     )
-    if not assigned_students:
+    if not assigned_pairs:
         return []
     cutoff = _prune_expired_doubts_and_notifications(db)
     stmt = select(TopicDoubt).where(
-        TopicDoubt.student_id.in_(assigned_students),
-        or_(TopicDoubt.answered_at.is_(None), TopicDoubt.answered_at > cutoff),
-        or_(TopicDoubt.student_read_at.is_(None), TopicDoubt.student_read_at > cutoff),
+        tuple_(TopicDoubt.student_id, TopicDoubt.subject_id).in_(assigned_pairs),
+        *_active_doubt_queue_clauses(cutoff),
     )
-    if status_filter in ("open", "answered"):
+    if status_filter in ("open", "answered", "resolved"):
         stmt = stmt.where(TopicDoubt.status == status_filter)
     rows = list(db.scalars(stmt.order_by(TopicDoubt.status.desc(), TopicDoubt.created_at.desc()).limit(60)).all())
     return _serialize_doubts(db, rows)
+
+
+def get_teacher_doubt_detail(db: Session, user: User, doubt_id: uuid.UUID) -> TopicDoubtOut:
+    tp = _require_teacher(db, user)
+    cutoff = _prune_expired_doubts_and_notifications(db)
+    doubt = db.get(TopicDoubt, doubt_id)
+    if doubt is None:
+        raise HTTPException(status_code=404, detail="Doubt not found.")
+    _verify_teacher_assigned_student(db, tp.id, doubt.student_id, doubt.subject_id)
+    if _is_doubt_expired(doubt, cutoff):
+        raise HTTPException(status_code=404, detail="Doubt has expired from your active queue.")
+    return _serialize_doubts(db, [doubt])[0]
 
 
 def answer_teacher_doubt(
@@ -916,15 +1198,59 @@ def answer_teacher_doubt(
     settings: Settings,
 ) -> TopicDoubtOut:
     tp = _require_teacher(db, user)
+    cutoff = _prune_expired_doubts_and_notifications(db)
     doubt = db.get(TopicDoubt, doubt_id)
     if doubt is None:
         raise HTTPException(status_code=404, detail="Doubt not found.")
-    _verify_teacher_assigned_student(db, tp.id, doubt.student_id)
+    _verify_teacher_assigned_student(db, tp.id, doubt.student_id, doubt.subject_id)
+    if _is_doubt_expired(doubt, cutoff):
+        raise HTTPException(status_code=400, detail="This doubt has expired from the active queue.")
+    if doubt.status == "resolved":
+        raise HTTPException(status_code=400, detail="This doubt is already marked resolved.")
 
-    doubt.teacher_answer = payload.answer_text.strip()
+    clean_text = payload.answer_text.strip()
+    if len(clean_text) < 2:
+        raise HTTPException(status_code=422, detail="Reply must be at least 2 non-whitespace characters.")
+
+    now = _utcnow()
+    # Ensure legacy pre-migration single answer is preserved before appending a subsequent teacher message
+    if doubt.teacher_answer and doubt.teacher_answer.strip():
+        has_stored = db.scalar(select(TopicDoubtMessage.id).where(TopicDoubtMessage.doubt_id == doubt.id))
+        if has_stored is None and doubt.answered_by_teacher_id is not None:
+            legacy_tp = db.get(TeacherProfile, doubt.answered_by_teacher_id)
+            if legacy_tp is not None:
+                db.add(
+                    TopicDoubtMessage(
+                        doubt_id=doubt.id,
+                        sender_user_id=legacy_tp.user_id,
+                        sender_role="teacher",
+                        message_text=doubt.teacher_answer,
+                        created_at=doubt.answered_at or doubt.updated_at or doubt.created_at,
+                    )
+                )
+
+    db.add(
+        TopicDoubtMessage(
+            doubt_id=doubt.id,
+            sender_user_id=user.id,
+            sender_role="teacher",
+            message_text=clean_text,
+            created_at=now,
+        )
+    )
+
+    doubt.teacher_answer = clean_text
     doubt.answered_by_teacher_id = tp.id
-    doubt.answered_at = _utcnow()
-    doubt.status = "answered"
+    doubt.assigned_teacher_id = doubt.assigned_teacher_id or tp.id
+    doubt.answered_at = now
+    doubt.student_read_at = None
+    doubt.expired_at = None
+    if payload.mark_resolved:
+        doubt.status = "resolved"
+        doubt.resolved_at = now
+        doubt.resolved_by_user_id = user.id
+    else:
+        doubt.status = "answered"
 
     stu = db.get(StudentProfile, doubt.student_id)
     con = db.get(Concept, doubt.concept_id)
@@ -934,8 +1260,8 @@ def answer_teacher_doubt(
             db,
             stu.user_id,
             "doubt_answered",
-            f"Doubt Answered: {con_title}",
-            f"{user.full_name} replied: {doubt.teacher_answer}",
+            f"Doubt Resolved: {con_title}" if payload.mark_resolved else f"Doubt Answered: {con_title}",
+            f"{user.full_name} replied: {clean_text}",
             {"doubt_id": str(doubt.id), "concept_id": str(doubt.concept_id)},
         )
 
@@ -944,13 +1270,109 @@ def answer_teacher_doubt(
     return _serialize_doubts(db, [doubt])[0]
 
 
-def list_admin_doubts(db: Session, status_filter: Optional[str] = None) -> List[TopicDoubtOut]:
-    cutoff = _prune_expired_doubts_and_notifications(db)
-    stmt = select(TopicDoubt).where(
-        or_(TopicDoubt.answered_at.is_(None), TopicDoubt.answered_at > cutoff),
-        or_(TopicDoubt.student_read_at.is_(None), TopicDoubt.student_read_at > cutoff),
+def send_teacher_doubt_message(
+    db: Session,
+    user: User,
+    doubt_id: uuid.UUID,
+    payload: TopicDoubtMessageCreateIn,
+    settings: Settings,
+) -> TopicDoubtOut:
+    return answer_teacher_doubt(
+        db,
+        user,
+        doubt_id,
+        TopicDoubtAnswerIn(answer_text=payload.message_text.strip(), mark_resolved=False),
+        settings,
     )
-    if status_filter in ("open", "answered"):
+
+
+def resolve_teacher_doubt(
+    db: Session,
+    user: User,
+    doubt_id: uuid.UUID,
+    settings: Settings,
+) -> TopicDoubtOut:
+    tp = _require_teacher(db, user)
+    cutoff = _prune_expired_doubts_and_notifications(db)
+    doubt = db.get(TopicDoubt, doubt_id)
+    if doubt is None:
+        raise HTTPException(status_code=404, detail="Doubt not found.")
+    _verify_teacher_assigned_student(db, tp.id, doubt.student_id, doubt.subject_id)
+    if _is_doubt_expired(doubt, cutoff):
+        raise HTTPException(status_code=400, detail="This doubt has already expired from your active queue.")
+
+    now = _utcnow()
+    if doubt.status != "resolved":
+        doubt.status = "resolved"
+        doubt.resolved_at = now
+        doubt.resolved_by_user_id = user.id
+        doubt.assigned_teacher_id = doubt.assigned_teacher_id or tp.id
+        if doubt.answered_at is None:
+            doubt.answered_at = now
+
+        stu = db.get(StudentProfile, doubt.student_id)
+        con = db.get(Concept, doubt.concept_id)
+        if stu is not None:
+            con_title = con.title if con else "your topic"
+            NotificationDispatcher(settings).send_in_app(
+                db,
+                stu.user_id,
+                "doubt_answered",
+                f"Doubt Resolved: {con_title}",
+                f"{user.full_name} marked your doubt on {con_title} as resolved.",
+                {"doubt_id": str(doubt.id), "concept_id": str(doubt.concept_id)},
+            )
+        db.commit()
+        db.refresh(doubt)
+    return _serialize_doubts(db, [doubt])[0]
+
+
+def list_admin_doubts(
+    db: Session,
+    status_filter: Optional[str] = None,
+    origin_type: Optional[str] = None,
+    visibility: str = "all",
+    student_q: Optional[str] = None,
+    teacher_q: Optional[str] = None,
+) -> List[TopicDoubtOut]:
+    _prune_expired_doubts_and_notifications(db)
+    stmt = select(TopicDoubt)
+    if status_filter in ("open", "answered", "resolved"):
         stmt = stmt.where(TopicDoubt.status == status_filter)
-    rows = list(db.scalars(stmt.order_by(TopicDoubt.status.desc(), TopicDoubt.created_at.desc()).limit(100)).all())
-    return _serialize_doubts(db, rows)
+    if origin_type in ("direct", "ai_escalation"):
+        stmt = stmt.where(TopicDoubt.origin_type == origin_type)
+
+    rows = list(db.scalars(stmt.order_by(TopicDoubt.created_at.desc()).limit(250)).all())
+    serialized = _serialize_doubts(db, rows)
+
+    if visibility == "active":
+        serialized = [d for d in serialized if not d.is_expired]
+    elif visibility == "expired":
+        serialized = [d for d in serialized if d.is_expired]
+
+    if student_q and student_q.strip():
+        sq = student_q.strip().lower()
+        serialized = [
+            d
+            for d in serialized
+            if sq in d.student_name.lower() or (d.student_email and sq in d.student_email.lower())
+        ]
+
+    if teacher_q and teacher_q.strip():
+        tq = teacher_q.strip().lower()
+        serialized = [
+            d
+            for d in serialized
+            if (d.assigned_teacher_name and tq in d.assigned_teacher_name.lower())
+            or (d.answered_by_teacher_name and tq in d.answered_by_teacher_name.lower())
+        ]
+
+    return serialized
+
+
+def get_admin_doubt_detail(db: Session, doubt_id: uuid.UUID) -> TopicDoubtOut:
+    _prune_expired_doubts_and_notifications(db)
+    doubt = db.get(TopicDoubt, doubt_id)
+    if doubt is None:
+        raise HTTPException(status_code=404, detail="Doubt not found.")
+    return _serialize_doubts(db, [doubt])[0]

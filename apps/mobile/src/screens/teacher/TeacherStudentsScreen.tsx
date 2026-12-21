@@ -98,6 +98,7 @@ export function TeacherStudentsScreen() {
               navigation.navigate('StudentDetail', {
                 studentId: st.student_id,
                 studentName: st.full_name,
+                boardDisplay: st.board_display ?? st.education_board,
               })
             }
             className="mb-3 rounded-2xl border border-slate-200 bg-white p-4 active:opacity-80"
@@ -109,7 +110,9 @@ export function TeacherStudentsScreen() {
               </View>
             </View>
             <Text className="mt-1 text-xs text-slate-500">
-              {st.class_name ?? 'Class 10'} {st.batch_name ? `• ${st.batch_name}` : ''}
+              {st.class_name ?? 'Class 10'}
+              {st.board_display ? ` • ${st.board_display}` : ''}
+              {st.batch_name ? ` • ${st.batch_name}` : ''}
             </Text>
             <Text className="mt-1 text-xs font-semibold text-brand-600">
               View Progress & Interventions →

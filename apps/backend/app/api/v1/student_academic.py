@@ -1,3 +1,4 @@
+from typing import List
 import uuid
 
 from fastapi import APIRouter, Depends
@@ -10,6 +11,7 @@ from app.models import User
 from app.schemas.academic import (
     StudentAcademicBundleOut,
     StudentChapterDetailOut,
+    StudentChapterProgressSummaryOut,
     StudentConceptDetailOut,
     StudentMaterialOut,
 )
@@ -25,6 +27,14 @@ def read_student_academic(
     db: Session = Depends(get_db),
 ):
     return academic_service.get_student_academic_bundle(db, current_user)
+
+
+@router.get("/chapters/mastery", response_model=List[StudentChapterProgressSummaryOut])
+def read_student_chapter_mastery(
+    current_user: User = student_guard,
+    db: Session = Depends(get_db),
+):
+    return academic_service.get_student_chapter_mastery_list(db, current_user)
 
 
 @router.get("/chapters/{chapter_id}", response_model=StudentChapterDetailOut)
