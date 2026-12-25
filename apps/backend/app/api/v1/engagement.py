@@ -2,8 +2,13 @@ from datetime import date, timedelta
 from typing import List, Optional
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Response, status
+from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
+
+from app.analytics.service import get_student_progress
+from app.utils.pdf_report import build_weekly_report_pdf_bytes
 
 from app.automation.service import generate_weekly_report_for_student
 from app.core.config import Settings, get_settings
@@ -97,9 +102,15 @@ def review_teacher_intervention(
     )
 
 
+class WeeklyReportGenerateIn(BaseModel):
+    teacher_feedback: Optional[str] = Field(default=None, max_length=2000)
+    concepts_taught: Optional[List[str]] = None
+
+
 @router.post("/teacher/reports/generate/{student_id}", response_model=WeeklyReportOut)
 def generate_report_for_assigned_student(
     student_id: uuid.UUID,
+    payload: Optional[WeeklyReportGenerateIn] = Body(default=None),
     current_user: User = Depends(require_roles("teacher")),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
@@ -111,6 +122,13 @@ def generate_report_for_assigned_student(
         r = generate_weekly_report_for_student(db, student_id, today - timedelta(days=6), today, settings)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    summary = dict(r.summary_json or {})
+    if payload is not None:
+        if payload.teacher_feedback and payload.teacher_feedback.strip():
+            summary["teacher_weekly_feedback"] = payload.teacher_feedback.strip()
+        if payload.concepts_taught is not None:
+            summary["concepts_taught_this_week"] = payload.concepts_taught
+        r.summary_json = summary
     db.commit()
     return WeeklyReportOut(
         id=r.id,
@@ -124,6 +142,71 @@ def generate_report_for_assigned_student(
         whatsapp_sim_status=r.whatsapp_sim_status,
         summary_json=r.summary_json,
         generated_at=r.generated_at,
+    )
+
+
+@router.post("/teacher/reports/pdf/{student_id}")
+def download_weekly_report_pdf(
+    student_id: uuid.UUID,
+    payload: Optional[WeeklyReportGenerateIn] = Body(default=None),
+    current_user: User = Depends(require_roles("teacher")),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    tp = engagement_service._require_teacher(db, current_user)
+    engagement_service._verify_teacher_assigned_student(db, tp.id, student_id)
+    today = date.today()
+    week_start = today - timedelta(days=6)
+    try:
+        r = generate_weekly_report_for_student(db, student_id, week_start, today, settings)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    summary = dict(r.summary_json or {})
+    taught = (
+        payload.concepts_taught
+        if (payload and payload.concepts_taught is not None)
+        else summary.get("concepts_taught_this_week", [])
+    )
+    feedback = (
+        payload.teacher_feedback.strip()
+        if (payload and payload.teacher_feedback and payload.teacher_feedback.strip())
+        else (
+            summary.get("teacher_weekly_feedback")
+            or "\n".join(summary.get("teacher_feedback_notes", [])[:2])
+        )
+    )
+    progress = get_student_progress(db, student_id, settings)
+    if feedback:
+        summary["teacher_weekly_feedback"] = feedback
+    if taught:
+        summary["concepts_taught_this_week"] = taught
+    r.summary_json = summary
+    db.commit()
+
+    pdf_bytes = build_weekly_report_pdf_bytes(
+        student_name=summary.get("student_name", "Student"),
+        week_start=str(week_start),
+        week_end=str(today),
+        attendance_pct=float(r.attendance_pct),
+        overall_accuracy_pct=progress.overall_accuracy_pct,
+        practice_accuracy_pct=float(r.practice_accuracy_pct),
+        avg_test_score=float(r.avg_test_score),
+        concepts_taught=list(taught),
+        teacher_feedback=feedback,
+        weak_concepts=list(summary.get("weak_concepts", [])),
+        strong_concepts=list(summary.get("strong_concepts", [])),
+    )
+    safe_name = "".join(
+        c if c.isalnum() or c in ("-", "_") else "_"
+        for c in str(summary.get("student_name", "student"))
+    )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="PERC_Weekly_Report_{safe_name}_{today}.pdf"'
+        },
     )
 
 

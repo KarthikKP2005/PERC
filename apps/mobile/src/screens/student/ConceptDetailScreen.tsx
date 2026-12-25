@@ -1,4 +1,5 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { FileText, Send, Sparkles, Target } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
 import { Linking, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import {
@@ -14,7 +15,9 @@ import {
 } from '../../api/client';
 import { ErrorState, LoadingState, ScreenContainer } from '../../components/StateViews';
 import { TopicDoubtThreadCard } from '../../components/TopicDoubtThreadCard';
+import { StatusPill } from '../../components/ui/StatusPill';
 import type { LearnStackParamList } from '../../navigation/LearnStackNavigator';
+import { CARD_SHADOW, PERC_COLORS } from '../../theme/tokens';
 
 type Props = NativeStackScreenProps<LearnStackParamList, 'ConceptDetail'>;
 type StudyTab = 'learn' | 'examples' | 'formulas' | 'revision' | 'doubts';
@@ -106,8 +109,15 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
   }
   if (!detail) return null;
 
-  const { concept, subject_name, chapter_number, chapter_title, previous_concept_id, next_concept_id, materials } =
-    detail;
+  const {
+    concept,
+    subject_name,
+    chapter_number,
+    chapter_title,
+    previous_concept_id,
+    next_concept_id,
+    materials,
+  } = detail;
 
   const handleOpenMaterial = async (m: StudentMaterialItem) => {
     if (m.signed_url) {
@@ -144,23 +154,30 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
     ) : (
       <View>
         {concept.examples.map((ex, idx) => (
-          <View key={idx} className="mb-3 rounded-2xl border border-slate-200 bg-white p-4">
-            <Text className="text-xs font-bold uppercase text-brand-600">
-              Example {idx + 1} {ex.title ? `• ${ex.title}` : ''}
-            </Text>
-            <Text className="mt-1.5 text-sm font-semibold text-slate-900">{ex.problem}</Text>
+          <View
+            key={idx}
+            style={CARD_SHADOW}
+            className="mb-3 rounded-2xl border border-slate-200/80 bg-white p-4"
+          >
+            <StatusPill
+              label={`Example ${idx + 1}${ex.title ? ` • ${ex.title}` : ''}`}
+              tone="brand"
+            />
+            <Text className="mt-2 text-sm font-bold leading-5 text-navy-900">{ex.problem}</Text>
             {ex.steps && ex.steps.length > 0 ? (
-              <View className="mt-3 space-y-1.5">
+              <View className="mt-3 gap-1.5">
                 {ex.steps.map((step, sIdx) => (
-                  <View key={sIdx} className="mb-1 flex-row">
-                    <Text className="mr-2 text-xs font-bold text-slate-400">{sIdx + 1}.</Text>
+                  <View key={sIdx} className="flex-row items-start">
+                    <View className="mr-2 mt-0.5 h-5 w-5 items-center justify-center rounded-full bg-slate-100">
+                      <Text className="text-[10px] font-bold text-slate-600">{sIdx + 1}</Text>
+                    </View>
                     <Text className="flex-1 text-xs leading-5 text-slate-700">{step}</Text>
                   </View>
                 ))}
               </View>
             ) : null}
-            <View className="mt-3 rounded-xl bg-emerald-50 p-3">
-              <Text className="text-xs font-semibold text-emerald-800">
+            <View className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+              <Text className="text-xs font-bold text-emerald-900">
                 Answer: {ex.solution}
               </Text>
             </View>
@@ -184,16 +201,20 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
               ? { label: `Key Point ${idx + 1}`, expression: item }
               : item;
           return (
-            <View key={idx} className="mb-3 rounded-2xl border border-slate-200 bg-white p-4">
-              <Text className="text-xs font-bold uppercase text-brand-700">
+            <View
+              key={idx}
+              style={CARD_SHADOW}
+              className="mb-3 rounded-2xl border border-slate-200/80 bg-white p-4"
+            >
+              <Text className="text-[11px] font-bold uppercase tracking-wider text-brand-700">
                 {obj.kind ? `${obj.kind} • ` : ''}
                 {obj.label}
               </Text>
-              <Text className="mt-1.5 rounded-lg bg-slate-50 p-2.5 font-mono text-xs font-semibold text-slate-900">
+              <Text className="mt-2 rounded-xl border border-brand-100 bg-brand-50 p-3 font-mono text-xs font-bold text-navy-900">
                 {obj.expression}
               </Text>
               {obj.notes ? (
-                <Text className="mt-1.5 text-xs leading-5 text-slate-600">{obj.notes}</Text>
+                <Text className="mt-2 text-xs leading-5 text-slate-600">{obj.notes}</Text>
               ) : null}
             </View>
           );
@@ -210,11 +231,13 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
   ) =>
     items.length === 0 ? null : (
       <View className={`mb-3 rounded-2xl border p-4 ${containerClass}`}>
-        <Text className={`text-xs font-bold uppercase ${titleClass}`}>{title}</Text>
-        <View className="mt-2 space-y-1.5">
+        <Text className={`text-[11px] font-bold uppercase tracking-wider ${titleClass}`}>
+          {title}
+        </Text>
+        <View className="mt-2 gap-1.5">
           {items.map((pt, idx) => (
-            <View key={idx} className="mb-1 flex-row">
-              <Text className={`mr-2 text-xs font-bold ${titleClass}`}>{bulletChar}</Text>
+            <View key={idx} className="flex-row">
+              <Text className={`mr-2 text-xs font-extrabold ${titleClass}`}>{bulletChar}</Text>
               <Text className="flex-1 text-xs leading-5 text-slate-800">{pt}</Text>
             </View>
           ))}
@@ -223,19 +246,21 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
     );
 
   return (
-    <ScreenContainer>
+    <ScreenContainer bottomPadding={168} showScrollToTop>
       <View className="mb-3">
-        <Text className="text-xs font-semibold uppercase text-brand-600">
+        <Text className="text-[11px] font-bold uppercase tracking-wider text-brand-600">
           {subject_name} • Ch {chapter_number}: {chapter_title}
         </Text>
-        <Text className="mt-1 text-xl font-bold text-slate-900">
+        <Text className="mt-1 text-xl font-extrabold leading-7 text-navy-900">
           {concept.order_index}. {concept.title}
         </Text>
         {concept.syllabus_status === 'enrichment' ? (
-          <View className="mt-2 self-start rounded-full bg-amber-100 px-3 py-1">
-            <Text className="text-xs font-semibold text-amber-800">
-              Optional Enrichment (Outside Core CBSE Board Exam)
-            </Text>
+          <View className="mt-2 self-start">
+            <StatusPill
+              label="Optional Enrichment (Outside Core CBSE Board Exam)"
+              tone="amber"
+              uppercase={false}
+            />
           </View>
         ) : null}
       </View>
@@ -244,38 +269,43 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
-        className="mb-4 rounded-xl bg-slate-200/70 p-1"
+        className="mb-4"
+        contentContainerStyle={{ paddingVertical: 2 }}
       >
-        {tabs.map((tab) => (
-          <Pressable
-            key={tab.key}
-            onPress={() => setActiveTab(tab.key)}
-            className={`mr-1 rounded-lg px-3 py-2 ${
-              activeTab === tab.key ? 'bg-white' : ''
-            }`}
-          >
-            <Text
-              className={`text-xs font-semibold ${
-                activeTab === tab.key ? 'text-brand-700' : 'text-slate-600'
+        {tabs.map((tab) => {
+          const active = activeTab === tab.key;
+          return (
+            <Pressable
+              key={tab.key}
+              onPress={() => setActiveTab(tab.key)}
+              className={`mr-2 rounded-full px-3.5 py-2 ${
+                active ? 'bg-navy-900' : 'border border-slate-200 bg-white'
               }`}
             >
-              {tab.label}
-            </Text>
-          </Pressable>
-        ))}
+              <Text className={`text-xs font-bold ${active ? 'text-white' : 'text-slate-600'}`}>
+                {tab.label}
+              </Text>
+            </Pressable>
+          );
+        })}
       </ScrollView>
 
       {activeTab === 'learn' ? (
         <View>
-          <View className="mb-3 rounded-2xl border border-brand-100 bg-brand-50 p-4">
-            <Text className="text-xs font-bold uppercase text-brand-700">Simple Explanation</Text>
+          <View className="mb-3 rounded-2xl border border-brand-200 bg-brand-50 p-4">
+            <Text className="text-[11px] font-bold uppercase tracking-wider text-brand-700">
+              Simple Explanation
+            </Text>
             <Text className="mt-1.5 text-sm leading-6 text-slate-800">
               {concept.simple_explanation}
             </Text>
           </View>
 
-          <View className="mb-3 rounded-2xl border border-slate-200 bg-white p-4">
-            <Text className="text-xs font-bold uppercase text-slate-500">
+          <View
+            style={CARD_SHADOW}
+            className="mb-3 rounded-2xl border border-slate-200/80 bg-white p-4"
+          >
+            <Text className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
               Detailed Explanation
             </Text>
             <Text className="mt-1.5 text-sm leading-6 text-slate-700">
@@ -288,57 +318,6 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
             importantPoints,
             'border-sky-200 bg-sky-50',
             'text-sky-800',
-          )}
-
-          {concept.examples.length > 0 ? (
-            <View className="mt-1">
-              <Text className="mb-2 text-xs font-bold uppercase text-slate-600">
-                Worked Examples ({concept.examples.length})
-              </Text>
-              {renderExamplesSection()}
-            </View>
-          ) : null}
-
-          {concept.formulas_definitions.length > 0 ? (
-            <View className="mt-1">
-              <Text className="mb-2 text-xs font-bold uppercase text-slate-600">
-                Formulas & Definitions ({concept.formulas_definitions.length})
-              </Text>
-              {renderFormulasSection()}
-            </View>
-          ) : null}
-
-          {renderBulletCard(
-            'Common Mistakes to Avoid',
-            commonMistakes,
-            'border-rose-200 bg-rose-50',
-            'text-rose-800',
-            '!',
-          )}
-
-          {revisionBullets.length > 0 ? (
-            renderBulletCard(
-              'Quick Revision Notes',
-              revisionBullets,
-              'border-amber-200 bg-amber-50',
-              'text-amber-800',
-            )
-          ) : (
-            <View className="mb-3 rounded-2xl border border-amber-200 bg-amber-50 p-4">
-              <Text className="text-xs font-bold uppercase text-amber-800">
-                Quick Revision Notes
-              </Text>
-              <Text className="mt-2 text-sm leading-6 text-slate-800">
-                {concept.quick_revision_notes || 'No quick revision notes added yet.'}
-              </Text>
-            </View>
-          )}
-
-          {renderBulletCard(
-            'CBSE Exam Preparation',
-            examPrep,
-            'border-emerald-200 bg-emerald-50',
-            'text-emerald-800',
           )}
         </View>
       ) : null}
@@ -364,7 +343,7 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
             )
           ) : (
             <View className="mb-3 rounded-2xl border border-amber-200 bg-amber-50 p-4">
-              <Text className="text-xs font-bold uppercase text-amber-800">
+              <Text className="text-[11px] font-bold uppercase tracking-wider text-amber-800">
                 Quick Revision Notes
               </Text>
               <Text className="mt-2 text-sm leading-6 text-slate-800">
@@ -389,36 +368,41 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
       ) : null}
 
       {activeTab === 'doubts' ? (
-        <View className="mb-3 space-y-3">
-          <View className="rounded-2xl border border-slate-200 bg-white p-4">
-            <Text className="text-xs font-bold uppercase text-brand-700">
+        <View className="mb-3 gap-3">
+          <View
+            style={CARD_SHADOW}
+            className="rounded-2xl border border-slate-200/80 bg-white p-4"
+          >
+            <Text className="text-[11px] font-bold uppercase tracking-wider text-brand-700">
               Ask a Doubt on {concept.title}
             </Text>
             <TextInput
               value={doubtText}
               onChangeText={setDoubtText}
               placeholder="Mention the exact step or concept you need cleared..."
+              placeholderTextColor="#94a3b8"
               multiline
-              className="mt-2 rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900"
+              className="mt-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900"
             />
             {doubtNotice ? (
-              <Text className="mt-2 text-xs text-brand-700">{doubtNotice}</Text>
+              <Text className="mt-2 text-xs font-semibold text-brand-700">{doubtNotice}</Text>
             ) : null}
             <Pressable
               disabled={doubtSubmitting}
               onPress={() => void handleSubmitDoubt()}
-              className={`mt-3 items-center rounded-xl py-2.5 ${
-                doubtSubmitting ? 'bg-brand-500/60' : 'bg-brand-600 active:opacity-80'
+              className={`mt-3 flex-row items-center justify-center gap-1.5 rounded-xl py-3 ${
+                doubtSubmitting ? 'bg-brand-500/60' : 'bg-brand-600 active:opacity-85'
               }`}
             >
-              <Text className="text-xs font-semibold text-white">
+              <Send color="#ffffff" size={14} />
+              <Text className="text-xs font-bold text-white">
                 {doubtSubmitting ? 'Sending...' : 'Ask Teacher'}
               </Text>
             </Pressable>
           </View>
 
           {doubts.length === 0 ? (
-            <View className="rounded-2xl border border-slate-200 bg-white p-4">
+            <View className="rounded-2xl border border-dashed border-slate-300 bg-white p-5">
               <Text className="text-center text-xs text-slate-500">
                 No doubts posted on this topic yet.
               </Text>
@@ -444,30 +428,31 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
         </View>
       ) : null}
 
-      {materials.length > 0 ? (
-        <View className="mt-2 mb-4">
-          <Text className="mb-2 text-xs font-bold uppercase text-slate-500">
+      {activeTab === 'revision' && materials.length > 0 ? (
+        <View className="mb-4 mt-2">
+          <Text className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-500">
             Concept Materials
           </Text>
           {materials.map((m) => (
             <Pressable
               key={m.id}
               onPress={() => void handleOpenMaterial(m)}
-              className="mb-2 rounded-xl border border-slate-200 bg-white p-3 active:opacity-80"
+              style={CARD_SHADOW}
+              className="mb-2 rounded-2xl border border-slate-200/80 bg-white p-3.5 active:opacity-85"
             >
-              <View className="flex-row items-center justify-between">
-                <Text className="flex-1 text-xs font-semibold text-slate-900">{m.title}</Text>
-                <Text className="text-[10px] font-semibold uppercase text-slate-500">
-                  {m.material_type}
-                </Text>
+              <View className="flex-row items-center justify-between gap-2">
+                <FileText color={PERC_COLORS.navy700} size={15} />
+                <Text className="flex-1 text-xs font-bold text-navy-900">{m.title}</Text>
+                <StatusPill label={m.material_type} tone="slate" />
               </View>
               {m.storage_path && !m.signed_url ? (
-                <Text className="mt-1 text-[11px] text-amber-700">
-                  Private file ({m.storage_path}) — signed link activates when Supabase Storage is configured.
+                <Text className="mt-1.5 text-[11px] text-amber-700">
+                  Private file ({m.storage_path}) — signed link activates when Supabase Storage is
+                  configured.
                 </Text>
               ) : null}
               {expandedMaterialId === m.id && m.content_body ? (
-                <Text className="mt-2 border-t border-slate-100 pt-2 text-xs text-slate-600">
+                <Text className="mt-2 border-t border-slate-100 pt-2 text-xs leading-5 text-slate-600">
                   {m.content_body}
                 </Text>
               ) : null}
@@ -488,9 +473,10 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
             },
           });
         }}
-        className="mt-2 items-center rounded-xl bg-slate-900 py-3 active:opacity-80"
+        className="mt-2 flex-row items-center justify-center gap-2 rounded-2xl bg-navy-900 py-3.5 active:opacity-85"
       >
-        <Text className="text-xs font-semibold text-white">
+        <Sparkles color="#c4b5fd" size={16} />
+        <Text className="text-xs font-bold text-white">
           Ask PERC AI Tutor About This Concept
         </Text>
       </Pressable>
@@ -507,15 +493,16 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
             },
           });
         }}
-        className="mt-2 items-center rounded-xl border border-brand-600 bg-brand-50 py-3 active:opacity-80"
+        className="mt-2.5 flex-row items-center justify-center gap-2 rounded-2xl border border-brand-300 bg-brand-50 py-3.5 active:opacity-85"
       >
-        <Text className="text-xs font-semibold text-brand-700">
+        <Target color={PERC_COLORS.indigo600} size={16} />
+        <Text className="text-xs font-bold text-brand-700">
           Practice Questions for This Concept →
         </Text>
       </Pressable>
 
       {/* Concept Navigation Footer */}
-      <View className="mt-4 flex-row justify-between gap-3">
+      <View className="mb-4 mt-4 flex-row justify-between gap-3">
         <Pressable
           disabled={!previous_concept_id}
           onPress={() => {
@@ -523,28 +510,28 @@ export function ConceptDetailScreen({ route, navigation }: Props) {
               navigation.replace('ConceptDetail', { conceptId: previous_concept_id });
             }
           }}
-          className={`flex-1 items-center rounded-xl border py-3 ${
+          className={`flex-1 items-center rounded-2xl border py-3.5 ${
             previous_concept_id
-              ? 'border-slate-300 bg-white active:opacity-80'
+              ? 'border-slate-300 bg-white active:opacity-85'
               : 'border-slate-200 bg-slate-100 opacity-50'
           }`}
         >
-          <Text className="text-xs font-semibold text-slate-800">← Previous</Text>
+          <Text className="text-xs font-bold text-slate-800">← Previous</Text>
         </Pressable>
 
         {next_concept_id ? (
           <Pressable
             onPress={() => navigation.replace('ConceptDetail', { conceptId: next_concept_id })}
-            className="flex-1 items-center rounded-xl bg-brand-600 py-3 active:opacity-80"
+            className="flex-1 items-center rounded-2xl bg-brand-600 py-3.5 active:opacity-85"
           >
-            <Text className="text-xs font-semibold text-white">Next Concept →</Text>
+            <Text className="text-xs font-bold text-white">Next Concept →</Text>
           </Pressable>
         ) : (
           <Pressable
             onPress={() => navigation.goBack()}
-            className="flex-1 items-center rounded-xl bg-emerald-600 py-3 active:opacity-80"
+            className="flex-1 items-center rounded-2xl bg-emerald-600 py-3.5 active:opacity-85"
           >
-            <Text className="text-xs font-semibold text-white">Finish Chapter ✓</Text>
+            <Text className="text-xs font-bold text-white">Finish Chapter ✓</Text>
           </Pressable>
         )}
       </View>

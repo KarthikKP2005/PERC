@@ -140,6 +140,7 @@ def test_day2_full_academic_workflow_and_rbac(env):
             "parent": {
                 "email": "rajesh@perc.edu",
                 "full_name": "Rajesh Verma",
+                "phone": "+919876543210",
                 "relationship": "father",
             },
         },

@@ -1,6 +1,10 @@
+import { CheckCircle2, ChevronDown, ChevronUp, Send } from 'lucide-react-native';
 import { useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
 import type { TopicDoubtItem, TopicDoubtMessageItem } from '../api/client';
+import { useTheme } from '../context/ThemeContext';
+import { CARD_SHADOW } from '../theme/tokens';
+import { StatusPill, type PillTone } from './ui/StatusPill';
 
 interface Props {
   doubt: TopicDoubtItem;
@@ -23,6 +27,7 @@ export function TopicDoubtThreadCard({
   onMarkRead,
   onResolve,
 }: Props) {
+  const { colors } = useTheme();
   const [expanded, setExpanded] = useState(true);
 
   const thread: TopicDoubtMessageItem[] =
@@ -55,70 +60,74 @@ export function TopicDoubtThreadCard({
             : []),
         ];
 
-  const statusTone =
+  const statusTone: PillTone =
     doubt.status === 'resolved'
-      ? 'bg-indigo-100 text-indigo-800'
+      ? 'brand'
       : doubt.status === 'answered'
-      ? 'bg-emerald-100 text-emerald-800'
-      : 'bg-amber-100 text-amber-800';
+      ? 'emerald'
+      : 'amber';
 
   return (
-    <View className="mb-3 rounded-2xl border border-slate-200 bg-white p-4">
+    <View
+      style={[CARD_SHADOW, { backgroundColor: colors.card, borderColor: colors.border }]}
+      className="mb-3 rounded-2xl border p-4"
+    >
       <Pressable
         onPress={() => setExpanded((prev) => !prev)}
         className="flex-row items-start justify-between gap-2"
       >
         <View className="flex-1">
-          <Text className="text-xs font-bold text-slate-900">
+          <Text style={{ color: colors.textHeading }} className="text-sm font-bold">
             {doubt.concept_title}
             {viewerRole === 'teacher' ? ` • ${doubt.student_name}` : ''}
           </Text>
-          <Text className="mt-0.5 text-[11px] text-slate-500">
+          <Text style={{ color: colors.textMuted }} className="mt-0.5 text-[11px] font-medium">
             {doubt.subject_name} • {doubt.chapter_title} • {thread.length} msg
             {thread.length === 1 ? '' : 's'}
           </Text>
         </View>
-        <View className="items-end gap-1">
-          <Text className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${statusTone}`}>
-            {doubt.status}
-          </Text>
-          {doubt.origin_type === 'ai_escalation' ? (
-            <Text className="rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-semibold text-purple-800">
-              AI Escalated
-            </Text>
-          ) : null}
+        <View className="flex-row items-center gap-1.5">
+          <View className="items-end gap-1">
+            <StatusPill label={doubt.status} tone={statusTone} />
+            {doubt.origin_type === 'ai_escalation' ? (
+              <StatusPill label="AI Escalated" tone="violet" uppercase={false} />
+            ) : null}
+          </View>
+          {expanded ? (
+            <ChevronUp color={colors.textMuted} size={16} />
+          ) : (
+            <ChevronDown color={colors.textMuted} size={16} />
+          )}
         </View>
       </Pressable>
 
       {expanded ? (
-        <View className="mt-3 space-y-2">
+        <View className="mt-3 gap-2">
           {thread.map((msg) => {
             const isTeacher = msg.sender_role === 'teacher';
             return (
               <View
                 key={`${msg.id}-${msg.is_initial_doubt ? 'init' : 'msg'}`}
-                className={`rounded-xl border p-2.5 ${
-                  isTeacher
-                    ? 'border-emerald-200 bg-emerald-50'
-                    : 'border-slate-200 bg-slate-50'
-                }`}
+                style={{
+                  backgroundColor: isTeacher ? colors.emeraldSoft : colors.cardElevated,
+                  borderColor: isTeacher ? '#10b98155' : colors.border,
+                }}
+                className="rounded-2xl border p-3"
               >
                 <View className="flex-row items-center justify-between gap-2">
                   <Text
-                    className={`text-[11px] font-bold ${
-                      isTeacher ? 'text-emerald-900' : 'text-slate-900'
-                    }`}
+                    style={{ color: isTeacher ? '#10b981' : colors.textHeading }}
+                    className="text-[11px] font-bold"
                   >
-                    {msg.sender_name} ({isTeacher ? 'Teacher' : 'Student'})
+                    {msg.sender_name} • {isTeacher ? 'Teacher' : 'Student'}
                   </Text>
-                  <Text className="text-[10px] text-slate-500">
+                  <Text style={{ color: colors.textMuted }} className="text-[10px]">
                     {new Date(msg.created_at).toLocaleString()}
                   </Text>
                 </View>
                 <Text
-                  className={`mt-1 text-xs leading-5 ${
-                    isTeacher ? 'text-emerald-950' : 'text-slate-800'
-                  }`}
+                  style={{ color: colors.textPrimary }}
+                  className="mt-1 text-xs leading-5"
                 >
                   {msg.message_text}
                 </Text>
@@ -127,8 +136,8 @@ export function TopicDoubtThreadCard({
           })}
 
           {viewerRole === 'student' && doubt.teacher_answer ? (
-            <View className="mt-1 flex-row items-center justify-between">
-              <Text className="text-[10px] text-emerald-700">
+            <View className="mt-1 flex-row items-center justify-between gap-2">
+              <Text className="flex-1 text-[10px] font-medium text-emerald-700">
                 {doubt.student_read_at
                   ? 'Marked read • clears from queue after 3h'
                   : 'Clears from queue 3h after teacher reply'}
@@ -136,21 +145,24 @@ export function TopicDoubtThreadCard({
               {!doubt.student_read_at && onMarkRead ? (
                 <Pressable
                   onPress={onMarkRead}
-                  className="rounded-lg bg-emerald-700 px-2.5 py-1 active:opacity-80"
+                  className="rounded-lg bg-emerald-700 px-3 py-1.5 active:opacity-85"
                 >
-                  <Text className="text-[10px] font-semibold text-white">Mark Read</Text>
+                  <Text className="text-[10px] font-bold text-white">Mark Read</Text>
                 </Pressable>
               ) : null}
             </View>
           ) : null}
 
           {doubt.status === 'resolved' ? (
-            <Text className="text-[11px] font-medium text-indigo-700">
-              Marked resolved
-              {doubt.resolved_at ? ` • ${new Date(doubt.resolved_at).toLocaleString()}` : ''}.
-            </Text>
+            <View style={{ backgroundColor: colors.accentSoft }} className="mt-1 flex-row items-center gap-1.5 rounded-xl px-3 py-2">
+              <CheckCircle2 color={colors.accent} size={14} />
+              <Text style={{ color: colors.accent }} className="text-[11px] font-semibold">
+                Marked resolved
+                {doubt.resolved_at ? ` • ${new Date(doubt.resolved_at).toLocaleString()}` : ''}.
+              </Text>
+            </View>
           ) : (
-            <View className="mt-2 border-t border-slate-100 pt-2.5">
+            <View style={{ borderTopColor: colors.borderSubtle }} className="mt-2 border-t pt-3">
               <TextInput
                 value={draftText}
                 onChangeText={onChangeDraft}
@@ -159,18 +171,25 @@ export function TopicDoubtThreadCard({
                     ? 'Write a reply or clarification...'
                     : 'Send a follow-up question...'
                 }
+                placeholderTextColor="#94a3b8"
                 multiline
-                className="rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900"
+                style={{
+                  backgroundColor: colors.inputBg,
+                  borderColor: colors.border,
+                  color: colors.textPrimary,
+                }}
+                className="rounded-xl border px-3.5 py-2.5 text-xs"
               />
-              <View className="mt-2 flex-row flex-wrap items-center gap-2">
+              <View className="mt-2.5 flex-row flex-wrap items-center gap-2">
                 <Pressable
                   disabled={submitting}
                   onPress={onSendMessage}
-                  className={`rounded-lg px-3 py-1.5 ${
-                    submitting ? 'bg-brand-500/60' : 'bg-brand-600 active:opacity-80'
+                  className={`flex-row items-center gap-1.5 rounded-xl px-3.5 py-2 ${
+                    submitting ? 'bg-brand-500/60' : 'bg-brand-600 active:opacity-85'
                   }`}
                 >
-                  <Text className="text-xs font-semibold text-white">
+                  <Send color="#ffffff" size={12} />
+                  <Text className="text-xs font-bold text-white">
                     {submitting
                       ? 'Sending...'
                       : viewerRole === 'teacher'
@@ -182,9 +201,11 @@ export function TopicDoubtThreadCard({
                   <Pressable
                     disabled={submitting}
                     onPress={onResolve}
-                    className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 active:opacity-80"
+                    style={{ backgroundColor: colors.accentSoft, borderColor: colors.border }}
+                    className="flex-row items-center gap-1 rounded-xl border px-3.5 py-2 active:opacity-85"
                   >
-                    <Text className="text-xs font-semibold text-indigo-800">Mark Resolved</Text>
+                    <CheckCircle2 color={colors.accent} size={13} />
+                    <Text style={{ color: colors.accent }} className="text-xs font-bold">Mark Resolved</Text>
                   </Pressable>
                 ) : null}
               </View>

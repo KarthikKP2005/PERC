@@ -80,6 +80,19 @@ def build_cbse_tutor_system_prompt(
     )
 
 
+_RETRYABLE_API_CODES = frozenset({401, 403, 408, 429, 500, 502, 503, 504})
+
+
+def _should_retry_api_error(exc: genai_errors.APIError) -> bool:
+    code = getattr(exc, "code", None)
+    if code in _RETRYABLE_API_CODES:
+        return True
+    if code == 400:
+        msg = str(exc).lower()
+        return "api key" in msg or "api_key" in msg
+    return False
+
+
 class GoogleGenAIDoubtProvider:
     """Isolated Google Gen AI SDK wrapper (keeps Gemini details decoupled from core app)."""
 
@@ -93,8 +106,8 @@ class GoogleGenAIDoubtProvider:
         history: List[Dict[str, str]],
         user_message: str,
     ) -> GeminiResponse:
-        api_key = (self.settings.gemini_api_key or "").strip()
-        if not api_key:
+        unique_keys = self.settings.student_gemini_keys()
+        if not unique_keys:
             raise GeminiProviderError(
                 status_code=503,
                 error_category="not_configured",
@@ -118,68 +131,111 @@ class GoogleGenAIDoubtProvider:
             )
         )
 
-        try:
-            client = genai.Client(
-                api_key=api_key,
-                http_options=genai_types.HttpOptions(timeout=timeout_ms),
-            )
-            response = client.models.generate_content(
-                model=self.model,
-                contents=contents,
-                config=genai_types.GenerateContentConfig(
-                    system_instruction=system_instruction,
-                    temperature=0.4,
-                    max_output_tokens=1024,
-                ),
-            )
-        except genai_errors.APIError as exc:
-            code = getattr(exc, "code", None)
-            logger.warning("Gemini APIError (status=%s) for model=%s", code, self.model)
+        response = None
+        last_api_error: genai_errors.APIError | None = None
+        last_other_error: Exception | None = None
+        for idx, api_key in enumerate(unique_keys):
+            has_next = idx + 1 < len(unique_keys)
+            try:
+                client = genai.Client(
+                    api_key=api_key,
+                    http_options=genai_types.HttpOptions(timeout=timeout_ms),
+                )
+                response = client.models.generate_content(
+                    model=self.model,
+                    contents=contents,
+                    config=genai_types.GenerateContentConfig(
+                        system_instruction=system_instruction,
+                        temperature=0.4,
+                        max_output_tokens=1024,
+                    ),
+                )
+                last_api_error = None
+                last_other_error = None
+                break
+            except genai_errors.APIError as exc:
+                code = getattr(exc, "code", None)
+                logger.warning(
+                    "Gemini APIError (status=%s, key_slot=%d/%d) for model=%s",
+                    code,
+                    idx + 1,
+                    len(unique_keys),
+                    self.model,
+                )
+                last_api_error = exc
+                last_other_error = None
+                if has_next and _should_retry_api_error(exc):
+                    continue
+                break
+            except TimeoutError as exc:
+                logger.warning(
+                    "Gemini request timed out (key_slot=%d/%d) for model=%s",
+                    idx + 1,
+                    len(unique_keys),
+                    self.model,
+                )
+                last_other_error = exc
+                last_api_error = None
+                if has_next:
+                    continue
+                break
+            except Exception as exc:
+                msg = str(exc).lower()
+                is_transient = any(
+                    k in msg for k in ("timeout", "timed out", "connection", "temporarily")
+                )
+                logger.warning(
+                    "Gemini provider failure (key_slot=%d/%d, %s) for model=%s",
+                    idx + 1,
+                    len(unique_keys),
+                    type(exc).__name__,
+                    self.model,
+                )
+                last_other_error = exc
+                last_api_error = None
+                if has_next and is_transient:
+                    continue
+                break
+
+        if last_other_error is not None:
+            msg = str(last_other_error).lower()
+            if isinstance(last_other_error, TimeoutError) or "timeout" in msg or "timed out" in msg:
+                raise GeminiProviderError(
+                    status_code=504,
+                    error_category="timeout",
+                    detail="AI Doubt Tutor timed out. Please retry shortly.",
+                ) from last_other_error
+            raise GeminiProviderError(
+                status_code=502,
+                error_category="provider_error",
+                detail="Unable to reach AI Doubt Tutor right now. Please retry or ask your teacher.",
+            ) from last_other_error
+
+        if last_api_error is not None:
+            code = getattr(last_api_error, "code", None)
             if code == 429:
                 raise GeminiProviderError(
                     status_code=429,
                     error_category="quota_exceeded",
                     detail="AI Doubt Tutor rate limit or quota reached right now. Please retry shortly or escalate this doubt to your teacher.",
-                ) from exc
+                ) from last_api_error
             if code in (404, 400):
                 raise GeminiProviderError(
                     status_code=503,
                     error_category="model_unavailable",
                     detail="Configured AI model is currently unavailable. Please contact your admin or ask your teacher.",
-                ) from exc
+                ) from last_api_error
             if code in (408, 504):
                 raise GeminiProviderError(
                     status_code=504,
                     error_category="timeout",
                     detail="AI Doubt Tutor timed out. Please retry with a shorter question.",
-                ) from exc
+                ) from last_api_error
             raise GeminiProviderError(
                 status_code=502,
                 error_category="provider_error",
                 detail="AI Doubt Tutor encountered an upstream service error. Please retry.",
-            ) from exc
-        except TimeoutError as exc:
-            logger.warning("Gemini request timed out for model=%s", self.model)
-            raise GeminiProviderError(
-                status_code=504,
-                error_category="timeout",
-                detail="AI Doubt Tutor timed out. Please retry with a shorter question.",
-            ) from exc
-        except Exception as exc:
-            msg = str(exc).lower()
-            if "timeout" in msg or "timed out" in msg:
-                logger.warning("Gemini transport timeout for model=%s", self.model)
-                raise GeminiProviderError(
-                    status_code=504,
-                    error_category="timeout",
-                    detail="AI Doubt Tutor timed out. Please retry shortly.",
-                ) from exc
-            logger.warning("Gemini provider failure for model=%s (%s)", self.model, type(exc).__name__)
-            raise GeminiProviderError(
-                status_code=502,
-                error_category="provider_error",
-                detail="Unable to reach AI Doubt Tutor right now. Please retry or ask your teacher.",
-            ) from exc
+            ) from last_api_error
 
         reply_text = (getattr(response, "text", None) or "").strip()
         if not reply_text:
@@ -275,8 +331,8 @@ class GoogleGenAIQuestionGenerator:
         difficulty: str,
         count: int,
     ) -> GeneratedQuestionResult:
-        api_key = (self.settings.gemini_question_gen_api_key or "").strip()
-        if not api_key:
+        unique_keys = self.settings.admin_qgen_gemini_keys()
+        if not unique_keys:
             raise GeminiProviderError(
                 status_code=503,
                 error_category="not_configured",
@@ -300,49 +356,98 @@ class GoogleGenAIQuestionGenerator:
             f"Generate {count} {difficulty} {question_type} question(s) with options (if MCQ) and a short solution for each."
         )
 
-        try:
-            client = genai.Client(
-                api_key=api_key,
-                http_options=genai_types.HttpOptions(timeout=timeout_ms),
-            )
-            response = client.models.generate_content(
-                model=self.model,
-                contents=user_prompt,
-                config=genai_types.GenerateContentConfig(
-                    system_instruction=system_instruction,
-                    temperature=0.5,
-                    max_output_tokens=2048,
-                    response_mime_type="application/json",
-                    response_schema=_GeneratedQuestionBatchSchema,
-                ),
-            )
-        except genai_errors.APIError as exc:
-            code = getattr(exc, "code", None)
-            logger.warning("Gemini QuestionGen APIError (status=%s) for model=%s", code, self.model)
+        response = None
+        last_api_error: genai_errors.APIError | None = None
+        last_other_error: Exception | None = None
+        for idx, api_key in enumerate(unique_keys):
+            has_next = idx + 1 < len(unique_keys)
+            try:
+                client = genai.Client(
+                    api_key=api_key,
+                    http_options=genai_types.HttpOptions(timeout=timeout_ms),
+                )
+                response = client.models.generate_content(
+                    model=self.model,
+                    contents=user_prompt,
+                    config=genai_types.GenerateContentConfig(
+                        system_instruction=system_instruction,
+                        temperature=0.5,
+                        max_output_tokens=2048,
+                        response_mime_type="application/json",
+                        response_schema=_GeneratedQuestionBatchSchema,
+                    ),
+                )
+                last_api_error = None
+                last_other_error = None
+                break
+            except genai_errors.APIError as exc:
+                code = getattr(exc, "code", None)
+                logger.warning(
+                    "Gemini QuestionGen APIError (status=%s, key_slot=%d/%d) for model=%s",
+                    code,
+                    idx + 1,
+                    len(unique_keys),
+                    self.model,
+                )
+                last_api_error = exc
+                last_other_error = None
+                if has_next and _should_retry_api_error(exc):
+                    continue
+                break
+            except TimeoutError as exc:
+                logger.warning(
+                    "Gemini QuestionGen timed out (key_slot=%d/%d)",
+                    idx + 1,
+                    len(unique_keys),
+                )
+                last_other_error = exc
+                last_api_error = None
+                if has_next:
+                    continue
+                break
+            except Exception as exc:
+                msg = str(exc).lower()
+                is_transient = any(
+                    k in msg for k in ("timeout", "timed out", "connection", "temporarily")
+                )
+                logger.warning(
+                    "Gemini QuestionGen failure (key_slot=%d/%d, %s)",
+                    idx + 1,
+                    len(unique_keys),
+                    type(exc).__name__,
+                )
+                last_other_error = exc
+                last_api_error = None
+                if has_next and is_transient:
+                    continue
+                break
+
+        if last_other_error is not None:
+            raise GeminiProviderError(
+                status_code=502,
+                error_category="provider_error",
+                detail="Unable to generate questions right now. Please retry.",
+            ) from last_other_error
+
+        if last_api_error is not None:
+            code = getattr(last_api_error, "code", None)
             if code == 429:
                 raise GeminiProviderError(
                     status_code=429,
                     error_category="quota_exceeded",
                     detail="Question Generator Gemini quota/rate limit reached. Retry shortly.",
-                ) from exc
+                ) from last_api_error
             if code in (404, 400):
                 raise GeminiProviderError(
                     status_code=503,
                     error_category="model_unavailable",
                     detail="Configured AI model is unavailable for Question Generator.",
-                ) from exc
+                ) from last_api_error
             raise GeminiProviderError(
                 status_code=502,
                 error_category="provider_error",
                 detail="Upstream AI error while generating questions.",
-            ) from exc
-        except Exception as exc:
-            logger.warning("Gemini QuestionGen failure (%s)", type(exc).__name__)
-            raise GeminiProviderError(
-                status_code=502,
-                error_category="provider_error",
-                detail="Unable to generate questions right now. Please retry.",
-            ) from exc
+            ) from last_api_error
 
         raw_text = (getattr(response, "text", None) or "").strip()
         if not raw_text:

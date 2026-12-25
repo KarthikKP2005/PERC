@@ -184,7 +184,7 @@ def phase15_env():
                 "academic_year": "2026-27",
                 "education_board": "CBSE",
                 "subject_ids": [math_subj["id"], sci_subj["id"]],
-                "parent": {"email": "parent15@perc.edu", "full_name": "Parent 15", "relationship": "mother"},
+                "parent": {"email": "parent15@perc.edu", "full_name": "Parent 15", "phone": "+919876543210", "relationship": "mother"},
             },
         ).json()
         client.post(
@@ -252,17 +252,17 @@ def test_progression_gate_enforcement_thresholds_and_isolation(phase15_env):
     m_ch1, m_ch2, m_ch3 = phase15_env["m_ch1"], phase15_env["m_ch2"], phase15_env["m_ch3"]
     s_ch1, s_ch2 = phase15_env["s_ch1"], phase15_env["s_ch2"]
 
-    # 1 & 2. Ch1 unlocked by default, Ch2 & Ch3 locked in both subjects
+    # 1 & 2. All published chapters in enrolled subjects are unlocked (sequential lock removed)
     bundle = client.get("/api/v1/student/academic", headers=student_hdr).json()
     ch_map = {c["id"]: c for c in bundle["chapters"]}
     assert ch_map[m_ch1["id"]]["is_unlocked"] is True
     assert ch_map[m_ch1["id"]]["is_passed"] is False
-    assert ch_map[m_ch2["id"]]["is_unlocked"] is False
-    assert ch_map[m_ch3["id"]]["is_unlocked"] is False
+    assert ch_map[m_ch2["id"]]["is_unlocked"] is True
+    assert ch_map[m_ch3["id"]]["is_unlocked"] is True
     assert ch_map[s_ch1["id"]]["is_unlocked"] is True
-    assert ch_map[s_ch2["id"]]["is_unlocked"] is False
+    assert ch_map[s_ch2["id"]]["is_unlocked"] is True
 
-    # Teacher publishes a Chapter 2 mastery test -> student sees it listed as locked & CANNOT start it directly (15)
+    # Teacher publishes a Chapter 2 mastery test -> student can now access it directly without completing Ch1
     ch2_test = client.post(
         "/api/v1/teacher/tests",
         headers=teacher_hdr,
@@ -279,28 +279,28 @@ def test_progression_gate_enforcement_thresholds_and_isolation(phase15_env):
         },
     ).json()
 
-    # 13, 14, 15. Direct API requests to locked Ch2 fail with 403
-    assert client.get(f"/api/v1/student/chapters/{m_ch2['id']}", headers=student_hdr).status_code == 403
-    assert client.get(f"/api/v1/student/concepts/{phase15_env['m_con2']['id']}", headers=student_hdr).status_code == 403
-    assert client.get(f"/api/v1/student/materials/{phase15_env['m_mat2_id']}/access", headers=student_hdr).status_code == 403
-    assert client.get(f"/api/v1/student/practice/concepts/{phase15_env['m_con2']['id']}", headers=student_hdr).status_code == 403
+    # 13, 14, 15. Direct API requests to Ch2 now succeed (sequential lock removed; enrollment/published RBAC preserved)
+    assert client.get(f"/api/v1/student/chapters/{m_ch2['id']}", headers=student_hdr).status_code == 200
+    assert client.get(f"/api/v1/student/concepts/{phase15_env['m_con2']['id']}", headers=student_hdr).status_code == 200
+    assert client.get(f"/api/v1/student/materials/{phase15_env['m_mat2_id']}/access", headers=student_hdr).status_code == 200
+    assert client.get(f"/api/v1/student/practice/concepts/{phase15_env['m_con2']['id']}", headers=student_hdr).status_code == 200
     assert (
         client.post(
             "/api/v1/student/practice/submit",
             headers=student_hdr,
             json={"question_id": phase15_env["m2_q"][0]["id"], "selected_option_id": phase15_env["m2_q"][0]["options"][0]["id"], "time_taken_seconds": 5},
         ).status_code
-        == 403
+        == 201
     )
-    assert client.post(f"/api/v1/student/chapters/{m_ch2['id']}/assessment/start", headers=student_hdr).status_code == 403
-    assert client.post(f"/api/v1/student/tests/{ch2_test['id']}/start", headers=student_hdr).status_code == 403
+    assert client.post(f"/api/v1/student/chapters/{m_ch2['id']}/assessment/start", headers=student_hdr).status_code == 200
+    assert client.post(f"/api/v1/student/tests/{ch2_test['id']}/start", headers=student_hdr).status_code == 200
     assert (
         client.post(
             "/api/v1/student/doubts",
             headers=student_hdr,
-            json={"concept_id": phase15_env["m_con2"]["id"], "doubt_text": "Locked doubt test"},
+            json={"concept_id": phase15_env["m_con2"]["id"], "doubt_text": "Open chapter doubt test"},
         ).status_code
-        == 403
+        == 201
     )
     assert (
         client.post(
@@ -308,7 +308,7 @@ def test_progression_gate_enforcement_thresholds_and_isolation(phase15_env):
             headers=student_hdr,
             json={"subject_id": phase15_env["math_subj"]["id"], "chapter_id": m_ch2["id"], "concept_id": phase15_env["m_con2"]["id"]},
         ).status_code
-        == 403
+        == 201
     )
 
     # 16. Students cannot manipulate mastery or unlock state directly
@@ -371,8 +371,8 @@ def test_progression_gate_enforcement_thresholds_and_isolation(phase15_env):
     assert sub_79["chapter_passed"] is False
     assert sub_79["next_chapter_unlocked"] is False
 
-    # Ch2 remains locked after 79%; Parent progress must NOT report Ch1 completed
-    assert client.get(f"/api/v1/student/chapters/{m_ch2['id']}", headers=student_hdr).status_code == 403
+    # Parent progress must NOT report Ch1 completed after 79%; Ch2 remains accessible (sequential lock removed)
+    assert client.get(f"/api/v1/student/chapters/{m_ch2['id']}", headers=student_hdr).status_code == 200
     p_prog = client.get(f"/api/v1/parent/children/{phase15_env['student_id']}/progress", headers=parent_hdr).json()
     assert p_prog["completed_chapters_count"] == 0
 
@@ -429,10 +429,10 @@ def test_progression_gate_enforcement_thresholds_and_isolation(phase15_env):
     assert sub_80["revision_max_score"] == 10.0
     assert sub_80["revision_score"] == 0.0
 
-    # Ch2 is NOW unlocked; Ch3 remains locked; Science Ch2 (17) STILL remains locked!
+    # All published chapters remain accessible without sequential lock
     assert client.get(f"/api/v1/student/chapters/{m_ch2['id']}", headers=student_hdr).status_code == 200
-    assert client.get(f"/api/v1/student/chapters/{m_ch3['id']}", headers=student_hdr).status_code == 403
-    assert client.get(f"/api/v1/student/chapters/{s_ch2['id']}", headers=student_hdr).status_code == 403
+    assert client.get(f"/api/v1/student/chapters/{m_ch3['id']}", headers=student_hdr).status_code == 200
+    assert client.get(f"/api/v1/student/chapters/{s_ch2['id']}", headers=student_hdr).status_code == 200
 
     # Parent progress reports 1 passed chapter (Math Ch1)
     p_prog_after = client.get(f"/api/v1/parent/children/{phase15_env['student_id']}/progress", headers=parent_hdr).json()
@@ -575,8 +575,8 @@ def test_retake_question_selection_pool_fallback_and_subjective_grading(phase15_
     assert s2_sub["chapter_mastery_pct"] is None
     assert s2_sub["chapter_passed"] is None
     assert s2_sub["next_chapter_unlocked"] is False
-    # Ch3 MUST stay locked before teacher grades!
-    assert client.get(f"/api/v1/student/chapters/{phase15_env['m_ch3']['id']}", headers=student_hdr).status_code == 403
+    # Ch3 remains accessible (sequential lock removed), while mastery grading stays pending_review
+    assert client.get(f"/api/v1/student/chapters/{phase15_env['m_ch3']['id']}", headers=student_hdr).status_code == 200
 
     # 12. Teacher grades subjective question 7/8 -> total 9/10 = 90% PASS -> unlocks Ch3!
     graded = client.post(

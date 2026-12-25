@@ -160,11 +160,36 @@ CREATE POLICY test_attempts_student_insert ON public.test_attempts
             AND chapter_mastery_pct IS NULL
             AND chapter_passed IS NULL
             AND submitted_at IS NULL
+            AND (
+                chapter_id IS NULL
+                OR EXISTS (
+                    SELECT 1 FROM public.chapters ch
+                    WHERE ch.id = test_attempts.chapter_id
+                      AND ch.is_published = TRUE
+                      AND ch.is_active = TRUE
+                      AND public.is_student_enrolled_in_subject(ch.subject_id)
+                )
+            )
+            AND (
+                test_id IS NULL
+                OR EXISTS (
+                    SELECT 1 FROM public.tests t
+                    WHERE t.id = test_attempts.test_id
+                      AND t.status = 'published'
+                      AND public.is_student_enrolled_in_subject(t.subject_id)
+                      AND (
+                          test_attempts.chapter_id IS NULL
+                          OR t.chapter_id IS NULL
+                          OR t.chapter_id = test_attempts.chapter_id
+                      )
+                )
+            )
         )
     );
 
 -- 3. Prevent students from directly inserting/forging assistant/system AI messages or token_usage
 DROP POLICY IF EXISTS ai_messages_student_own ON public.ai_doubt_messages;
+DROP POLICY IF EXISTS ai_messages_student_read ON public.ai_doubt_messages;
 CREATE POLICY ai_messages_student_read ON public.ai_doubt_messages
     FOR SELECT USING (
         public.is_admin()
@@ -188,6 +213,10 @@ CREATE POLICY doubts_student_insert_own ON public.topic_doubts
         AND resolved_at IS NULL
         AND resolved_by_user_id IS NULL
         AND expired_at IS NULL
+        AND origin_type = 'direct'
+        AND assigned_teacher_id IS NULL
+        AND escalated_at IS NULL
+        AND student_read_at IS NULL
         AND (
             ai_session_id IS NULL
             OR EXISTS (
@@ -346,11 +375,11 @@ CREATE POLICY learning_materials_read_scoped ON public.learning_materials
         public.is_admin()
         OR EXISTS (
             SELECT 1 FROM public.chapters c
-            WHERE c.id = chapter_id
+            WHERE c.id = learning_materials.chapter_id
               AND (
                   (public.current_app_role() = 'teacher' AND public.is_teacher_assigned_to_subject(c.subject_id))
                   OR (
-                      is_published = TRUE
+                      learning_materials.is_published = TRUE
                       AND c.is_published = TRUE
                       AND c.is_active = TRUE
                       AND (
@@ -365,11 +394,29 @@ CREATE POLICY learning_materials_read_scoped ON public.learning_materials
 DROP POLICY IF EXISTS notifications_owner ON public.notifications;
 DROP POLICY IF EXISTS notifications_owner_select ON public.notifications;
 CREATE POLICY notifications_owner_select ON public.notifications
-    FOR SELECT USING (recipient_user_id = auth.uid() OR public.is_admin());
+    FOR SELECT USING (
+        public.is_admin()
+        OR (
+            recipient_user_id = auth.uid()
+            AND public.current_app_role() IS NOT NULL
+        )
+    );
 DROP POLICY IF EXISTS notifications_owner_mark_read ON public.notifications;
 CREATE POLICY notifications_owner_mark_read ON public.notifications
-    FOR UPDATE USING (recipient_user_id = auth.uid() OR public.is_admin())
-    WITH CHECK (recipient_user_id = auth.uid() OR public.is_admin());
+    FOR UPDATE USING (
+        public.is_admin()
+        OR (
+            recipient_user_id = auth.uid()
+            AND public.current_app_role() IS NOT NULL
+        )
+    )
+    WITH CHECK (
+        public.is_admin()
+        OR (
+            recipient_user_id = auth.uid()
+            AND public.current_app_role() IS NOT NULL
+        )
+    );
 
 -- Restrict direct authenticated notification updates to `is_read` only (triggers alphabetically before trg_notifications_updated_at)
 CREATE OR REPLACE FUNCTION public.guard_notifications_recipient_update()
@@ -440,6 +487,20 @@ USING (
                   AND c.is_active = TRUE
                   AND public.is_teacher_assigned_to_subject(c.subject_id)
             )
+            AND (
+                EXISTS (
+                    SELECT 1 FROM public.learning_materials lm
+                    WHERE lm.storage_path = storage.objects.name
+                      AND lm.uploaded_by = auth.uid()
+                )
+                OR (
+                    storage.objects.owner = auth.uid()
+                    AND NOT EXISTS (
+                        SELECT 1 FROM public.learning_materials lm
+                        WHERE lm.storage_path = storage.objects.name
+                    )
+                )
+            )
         )
     )
 )
@@ -455,13 +516,29 @@ WITH CHECK (
                   AND c.is_active = TRUE
                   AND public.is_teacher_assigned_to_subject(c.subject_id)
             )
+            AND (
+                EXISTS (
+                    SELECT 1 FROM public.learning_materials lm
+                    WHERE lm.storage_path = storage.objects.name
+                      AND lm.uploaded_by = auth.uid()
+                )
+                OR (
+                    storage.objects.owner = auth.uid()
+                    AND NOT EXISTS (
+                        SELECT 1 FROM public.learning_materials lm
+                        WHERE lm.storage_path = storage.objects.name
+                    )
+                )
+            )
         )
     )
 );
 
--- 7. Tighten PostgreSQL table privileges & reset 0006 ALTER DEFAULT PRIVILEGES for future tables
-REVOKE TRUNCATE, TRIGGER, REFERENCES ON ALL TABLES IN SCHEMA public FROM PUBLIC, anon, authenticated;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE SELECT, INSERT, UPDATE, DELETE ON TABLES FROM authenticated;
+-- 7. Tighten PostgreSQL table privileges & reset default privileges for future tables (postgres owner role)
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER, REFERENCES, MAINTAIN ON ALL TABLES IN SCHEMA public FROM PUBLIC, anon;
+REVOKE TRUNCATE, TRIGGER, REFERENCES, MAINTAIN ON ALL TABLES IN SCHEMA public FROM authenticated;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+    REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER, REFERENCES, MAINTAIN ON TABLES FROM PUBLIC, anon, authenticated;
 
 REVOKE INSERT, UPDATE, DELETE ON public.notifications FROM PUBLIC, anon;
 REVOKE INSERT, DELETE ON public.notifications FROM authenticated;
@@ -475,7 +552,8 @@ REVOKE INSERT, UPDATE, DELETE ON public.student_answers FROM PUBLIC, anon, authe
 REVOKE INSERT, UPDATE, DELETE ON public.concept_performance FROM PUBLIC, anon, authenticated;
 REVOKE INSERT, UPDATE, DELETE ON public.revision_schedule FROM PUBLIC, anon, authenticated;
 REVOKE INSERT, UPDATE, DELETE ON public.weekly_reports FROM PUBLIC, anon, authenticated;
-REVOKE UPDATE, DELETE ON public.topic_doubt_messages FROM PUBLIC, anon, authenticated;
+REVOKE INSERT, UPDATE, DELETE ON public.topic_doubt_messages FROM PUBLIC, anon;
+REVOKE UPDATE, DELETE ON public.topic_doubt_messages FROM authenticated;
 
 GRANT SELECT ON public.student_chapter_mastery TO authenticated;
 GRANT SELECT ON public.test_attempt_questions TO authenticated;

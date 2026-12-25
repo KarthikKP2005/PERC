@@ -8,12 +8,17 @@ import {
   type InterventionItem,
   type TeacherAssignedStudent,
 } from '../../api/client';
+import { NotificationBellButton } from '../../components/NotificationBellButton';
 import { EmptyState, ErrorState, LoadingState, ScreenContainer } from '../../components/StateViews';
+import { AppHeader } from '../../components/ui/AppHeader';
+import { useTheme } from '../../context/ThemeContext';
 import type { TeacherStudentsStackParamList } from '../../navigation/TeacherStudentsStackNavigator';
+import { CARD_SHADOW } from '../../theme/tokens';
 
 export function TeacherStudentsScreen() {
   const navigation =
     useNavigation<NativeStackNavigationProp<TeacherStudentsStackParamList>>();
+  const { colors } = useTheme();
   const [students, setStudents] = useState<TeacherAssignedStudent[]>([]);
   const [interventions, setInterventions] = useState<InterventionItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -57,14 +62,19 @@ export function TeacherStudentsScreen() {
 
   return (
     <ScreenContainer>
-      <Text className="text-xl font-bold text-slate-900">Assigned Students</Text>
-      <Text className="mb-4 mt-1 text-xs text-slate-500">
-        Tap a student to inspect analytics, approve interventions, or send feedback.
-      </Text>
+      <AppHeader
+        eyebrow="Teacher Workspace"
+        title="Assigned Students"
+        subtitle="Tap a student to inspect analytics, approve interventions, or send feedback."
+        rightSlot={<NotificationBellButton />}
+      />
 
       {pendingInterventions.length > 0 ? (
-        <View className="mb-4 rounded-2xl border border-rose-200 bg-rose-50 p-4">
-          <Text className="text-xs font-bold uppercase text-rose-800">
+        <View
+          style={{ backgroundColor: colors.roseSoft, borderColor: '#f43f5e55' }}
+          className="mb-4 rounded-2xl border p-4"
+        >
+          <Text className="text-xs font-bold uppercase text-rose-500">
             {pendingInterventions.length} Intervention Alert(s) Pending Review
           </Text>
           {pendingInterventions.map((iv) => (
@@ -76,10 +86,11 @@ export function TeacherStudentsScreen() {
                   studentName: iv.student_name,
                 })
               }
-              className="mt-2 rounded-xl bg-white p-3"
+              style={{ backgroundColor: colors.card }}
+              className="mt-2 rounded-xl p-3"
             >
-              <Text className="text-xs font-bold text-slate-900">{iv.student_name}</Text>
-              <Text className="mt-0.5 text-xs text-rose-700">{iv.trigger_reason}</Text>
+              <Text style={{ color: colors.textHeading }} className="text-xs font-bold">{iv.student_name}</Text>
+              <Text className="mt-0.5 text-xs text-rose-500">{iv.trigger_reason}</Text>
             </Pressable>
           ))}
         </View>
@@ -99,23 +110,26 @@ export function TeacherStudentsScreen() {
                 studentId: st.student_id,
                 studentName: st.full_name,
                 boardDisplay: st.board_display ?? st.education_board,
+                parentName: st.parent_name ?? null,
+                parentPhone: st.parent_phone ?? null,
               })
             }
-            className="mb-3 rounded-2xl border border-slate-200 bg-white p-4 active:opacity-80"
+            style={[CARD_SHADOW, { backgroundColor: colors.card, borderColor: colors.border }]}
+            className="mb-3 rounded-2xl border p-4 active:opacity-80"
           >
             <View className="flex-row items-center justify-between">
-              <Text className="text-base font-semibold text-slate-900">{st.full_name}</Text>
-              <View className="rounded-full bg-brand-50 px-2.5 py-1">
-                <Text className="text-xs font-semibold text-brand-700">{st.subject_name}</Text>
+              <Text style={{ color: colors.textHeading }} className="text-base font-semibold">{st.full_name}</Text>
+              <View style={{ backgroundColor: colors.accentSoft }} className="rounded-full px-2.5 py-1">
+                <Text style={{ color: colors.accent }} className="text-xs font-semibold">{st.subject_name}</Text>
               </View>
             </View>
-            <Text className="mt-1 text-xs text-slate-500">
+            <Text style={{ color: colors.textMuted }} className="mt-1 text-xs">
               {st.class_name ?? 'Class 10'}
               {st.board_display ? ` • ${st.board_display}` : ''}
               {st.batch_name ? ` • ${st.batch_name}` : ''}
             </Text>
-            <Text className="mt-1 text-xs font-semibold text-brand-600">
-              View Progress & Interventions →
+            <Text style={{ color: colors.accent }} className="mt-1 text-xs font-semibold">
+              View Progress, Completion & Reports →
             </Text>
           </Pressable>
         ))

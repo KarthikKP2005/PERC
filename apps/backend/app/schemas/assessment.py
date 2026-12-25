@@ -313,7 +313,12 @@ class TestAttemptReviewOut(BaseModel):
 
 class TeacherAttemptSummaryOut(BaseModel):
     attempt_id: uuid.UUID
-    test_id: uuid.UUID
+    test_id: Optional[uuid.UUID] = None
+    test_title: Optional[str] = None
+    chapter_id: Optional[uuid.UUID] = None
+    chapter_title: Optional[str] = None
+    subject_name: Optional[str] = None
+    attempt_mode: str = "weekly_test"
     student_id: uuid.UUID
     student_name: str
     status: str

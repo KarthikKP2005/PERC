@@ -126,57 +126,91 @@ def _student_subject_ids(db: Session, student_id: uuid.UUID) -> List[uuid.UUID]:
     )
 
 
+def _serialize_staff_questions_batch(db: Session, questions: List[Question]) -> List[QuestionStaffOut]:
+    if not questions:
+        return []
+    q_ids = [q.id for q in questions]
+    concept_ids = list({q.concept_id for q in questions})
+
+    opts_by_q: dict[uuid.UUID, List[QuestionOption]] = {qid: [] for qid in q_ids}
+    for opt in db.scalars(
+        select(QuestionOption)
+        .where(QuestionOption.question_id.in_(q_ids))
+        .order_by(QuestionOption.question_id.asc(), QuestionOption.order_index.asc())
+    ).all():
+        opts_by_q[opt.question_id].append(opt)
+
+    meta_by_concept = {}
+    if concept_ids:
+        for c_id, s_id, s_name, ch_id, ch_title, c_title in db.execute(
+            select(Concept.id, Subject.id, Subject.name, Chapter.id, Chapter.title, Concept.title)
+            .join(Chapter, Concept.chapter_id == Chapter.id)
+            .join(Subject, Chapter.subject_id == Subject.id)
+            .where(Concept.id.in_(concept_ids))
+        ).all():
+            meta_by_concept[c_id] = (s_id, s_name, ch_id, ch_title, c_title)
+
+    out: List[QuestionStaffOut] = []
+    for q in questions:
+        meta_row = meta_by_concept.get(q.concept_id)
+        out.append(
+            QuestionStaffOut(
+                id=q.id,
+                concept_id=q.concept_id,
+                concept_title=meta_row[4] if meta_row else None,
+                chapter_id=meta_row[2] if meta_row else None,
+                chapter_title=meta_row[3] if meta_row else None,
+                subject_id=meta_row[0] if meta_row else None,
+                subject_name=meta_row[1] if meta_row else None,
+                question_type=q.question_type,  # type: ignore[arg-type]
+                difficulty=q.difficulty,  # type: ignore[arg-type]
+                prompt=q.prompt,
+                correct_answer=q.correct_answer,
+                numeric_tolerance=float(q.numeric_tolerance) if q.numeric_tolerance is not None else None,
+                explanation=q.explanation,
+                marks=float(q.marks),
+                is_active=q.is_active,
+                options=[QuestionOptionStaffOut.model_validate(o) for o in opts_by_q.get(q.id, [])],
+            )
+        )
+    return out
+
+
 def _serialize_staff_question(db: Session, q: Question) -> QuestionStaffOut:
-    opts = list(
-        db.scalars(
-            select(QuestionOption)
-            .where(QuestionOption.question_id == q.id)
-            .order_by(QuestionOption.order_index.asc())
-        ).all()
-    )
-    meta_row = db.execute(
-        select(Subject.id, Subject.name, Chapter.id, Chapter.title, Concept.title)
-        .join(Chapter, Chapter.subject_id == Subject.id)
-        .join(Concept, Concept.chapter_id == Chapter.id)
-        .where(Concept.id == q.concept_id)
-    ).first()
-    return QuestionStaffOut(
-        id=q.id,
-        concept_id=q.concept_id,
-        concept_title=meta_row[4] if meta_row else None,
-        chapter_id=meta_row[2] if meta_row else None,
-        chapter_title=meta_row[3] if meta_row else None,
-        subject_id=meta_row[0] if meta_row else None,
-        subject_name=meta_row[1] if meta_row else None,
-        question_type=q.question_type,  # type: ignore[arg-type]
-        difficulty=q.difficulty,  # type: ignore[arg-type]
-        prompt=q.prompt,
-        correct_answer=q.correct_answer,
-        numeric_tolerance=float(q.numeric_tolerance) if q.numeric_tolerance is not None else None,
-        explanation=q.explanation,
-        marks=float(q.marks),
-        is_active=q.is_active,
-        options=[QuestionOptionStaffOut.model_validate(o) for o in opts],
-    )
+    return _serialize_staff_questions_batch(db, [q])[0]
+
+
+def _serialize_public_questions_batch(
+    db: Session,
+    items: List[Tuple[Question, Optional[float]]],
+) -> List[QuestionPublicOut]:
+    if not items:
+        return []
+    q_ids = [q.id for q, _ in items]
+    opts_by_q: dict[uuid.UUID, List[QuestionOption]] = {qid: [] for qid in q_ids}
+    for opt in db.scalars(
+        select(QuestionOption)
+        .where(QuestionOption.question_id.in_(q_ids))
+        .order_by(QuestionOption.question_id.asc(), QuestionOption.order_index.asc())
+    ).all():
+        opts_by_q[opt.question_id].append(opt)
+
+    return [
+        QuestionPublicOut(
+            id=q.id,
+            concept_id=q.concept_id,
+            question_type=q.question_type,  # type: ignore[arg-type]
+            difficulty=q.difficulty,  # type: ignore[arg-type]
+            prompt=q.prompt,
+            marks=float(override_marks if override_marks is not None else q.marks),
+            options=[QuestionOptionPublicOut.model_validate(o) for o in opts_by_q.get(q.id, [])],
+        )
+        for q, override_marks in items
+    ]
 
 
 def _serialize_public_question(db: Session, q: Question, override_marks: Optional[float] = None) -> QuestionPublicOut:
-    opts = list(
-        db.scalars(
-            select(QuestionOption)
-            .where(QuestionOption.question_id == q.id)
-            .order_by(QuestionOption.order_index.asc())
-        ).all()
-    )
-    return QuestionPublicOut(
-        id=q.id,
-        concept_id=q.concept_id,
-        question_type=q.question_type,  # type: ignore[arg-type]
-        difficulty=q.difficulty,  # type: ignore[arg-type]
-        prompt=q.prompt,
-        marks=float(override_marks if override_marks is not None else q.marks),
-        options=[QuestionOptionPublicOut.model_validate(o) for o in opts],
-    )
+    return _serialize_public_questions_batch(db, [(q, override_marks)])[0]
 
 
 # ------------------------------------------------------------------------------
@@ -236,7 +270,7 @@ def list_questions_admin(
         stmt = stmt.where(Question.concept_id == concept_id)
     elif chapter_id:
         stmt = stmt.join(Concept, Question.concept_id == Concept.id).where(Concept.chapter_id == chapter_id)
-    return [_serialize_staff_question(db, q) for q in db.scalars(stmt).all()]
+    return _serialize_staff_questions_batch(db, list(db.scalars(stmt).all()))
 
 
 def update_question_admin(
@@ -416,7 +450,7 @@ def list_questions_teacher(
     )
     if concept_id:
         stmt = stmt.where(Question.concept_id == concept_id)
-    return [_serialize_staff_question(db, q) for q in db.scalars(stmt).all()]
+    return _serialize_staff_questions_batch(db, list(db.scalars(stmt).all()))
 
 
 # ------------------------------------------------------------------------------
@@ -428,16 +462,20 @@ def _evaluate_single_answer(
     max_marks: float,
     selected_option_id: Optional[uuid.UUID],
     answer_text: Optional[str],
+    preloaded_options: Optional[List[QuestionOption]] = None,
 ) -> Tuple[Optional[bool], float, str]:
     """Evaluate MCQ or numerical responses; subjective enters pending_review (None)."""
     if question.question_type == "mcq":
-        options = list(
-            db.scalars(
-                select(QuestionOption)
-                .where(QuestionOption.question_id == question.id)
-                .order_by(QuestionOption.order_index.asc())
-            ).all()
-        )
+        if preloaded_options is not None:
+            options = preloaded_options
+        else:
+            options = list(
+                db.scalars(
+                    select(QuestionOption)
+                    .where(QuestionOption.question_id == question.id)
+                    .order_by(QuestionOption.order_index.asc())
+                ).all()
+            )
         correct_opt = next((o for o in options if o.is_correct), None)
         correct_display = (
             f"{correct_opt.option_label}. {correct_opt.option_text}" if correct_opt else ""
@@ -510,7 +548,7 @@ def get_practice_questions(
         stmt = stmt.where(Question.difficulty == difficulty)
 
     questions = list(db.scalars(stmt.order_by(Question.difficulty.asc(), Question.created_at.asc())).all())
-    return [_serialize_public_question(db, q) for q in questions]
+    return _serialize_public_questions_batch(db, [(q, None) for q in questions])
 
 
 def submit_practice_answer(
@@ -743,9 +781,19 @@ def _select_blueprint_questions(db: Session, payload: QuestionSetBlueprintIn) ->
     picked_easy = _round_robin_pick([q for q in candidates if q.difficulty == "easy"], payload.easy_count, used)
     picked_medium = _round_robin_pick([q for q in candidates if q.difficulty == "medium"], payload.medium_count, used)
     picked_hard = _round_robin_pick([q for q in candidates if q.difficulty == "hard"], payload.hard_count, used)
+    shortfalls: List[str] = []
+    if len(picked_easy) < payload.easy_count:
+        shortfalls.append(f"easy: requested {payload.easy_count}, available {len(picked_easy)}")
+    if len(picked_medium) < payload.medium_count:
+        shortfalls.append(f"medium: requested {payload.medium_count}, available {len(picked_medium)}")
+    if len(picked_hard) < payload.hard_count:
+        shortfalls.append(f"hard: requested {payload.hard_count}, available {len(picked_hard)}")
+    if shortfalls:
+        raise HTTPException(
+            status_code=400,
+            detail="Insufficient active questions for requested blueprint (" + "; ".join(shortfalls) + ").",
+        )
     selected = [*picked_easy, *picked_medium, *picked_hard]
-    if len(selected) < requested_total:
-        selected.extend(_round_robin_pick(candidates, requested_total - len(selected), used))
 
     diff_rank = {"easy": 0, "medium": 1, "hard": 2}
     selected.sort(key=lambda q: diff_rank.get(q.difficulty, 1))
@@ -949,6 +997,101 @@ def list_test_attempts_teacher(
     return results
 
 
+def list_pending_grading_attempts_teacher(
+    db: Session, user: User
+) -> List[TeacherAttemptSummaryOut]:
+    """
+    Return all pending_review attempts (both weekly tests and dynamic chapter-mastery
+    assessments where test_id is None) scoped strictly to the teacher's assigned
+    (student_id, subject_id) pairs.
+    """
+    tp = _require_teacher(db, user)
+    assigned_pairs = set(
+        db.execute(
+            select(TeacherStudentMapping.student_id, TeacherStudentMapping.subject_id)
+            .join(Subject, TeacherStudentMapping.subject_id == Subject.id)
+            .where(
+                TeacherStudentMapping.teacher_id == tp.id,
+                TeacherStudentMapping.is_active.is_(True),
+                Subject.is_active.is_(True),
+            )
+        ).all()
+    )
+    if not assigned_pairs:
+        return []
+
+    assigned_student_ids = list({sid for sid, _ in assigned_pairs})
+    rows = db.execute(
+        select(TestAttempt, StudentProfile, User, Test, Chapter, Subject)
+        .join(StudentProfile, TestAttempt.student_id == StudentProfile.id)
+        .join(User, StudentProfile.user_id == User.id)
+        .outerjoin(Test, TestAttempt.test_id == Test.id)
+        .outerjoin(Chapter, (TestAttempt.chapter_id == Chapter.id) | (Test.chapter_id == Chapter.id))
+        .outerjoin(Subject, (Chapter.subject_id == Subject.id) | (Test.subject_id == Subject.id))
+        .where(
+            TestAttempt.student_id.in_(assigned_student_ids),
+            TestAttempt.status == "pending_review",
+            TestAttempt.attempt_mode != "practice",
+        )
+        .order_by(TestAttempt.submitted_at.desc(), TestAttempt.started_at.desc())
+    ).all()
+
+    filtered = []
+    seen_attempt_ids = set()
+    for att, sp, stu_user, test, ch, subj in rows:
+        if att.id in seen_attempt_ids:
+            continue
+        subj_id = test.subject_id if test is not None else (ch.subject_id if ch is not None else None)
+        if subj_id is None or (sp.id, subj_id) not in assigned_pairs:
+            continue
+        seen_attempt_ids.add(att.id)
+        filtered.append((att, sp, stu_user, test, ch, subj))
+
+    if not filtered:
+        return []
+
+    att_ids = [att.id for att, *_ in filtered]
+    pending_counts = dict(
+        db.execute(
+            select(StudentAnswer.attempt_id, func.count(StudentAnswer.id))
+            .where(
+                StudentAnswer.attempt_id.in_(att_ids),
+                StudentAnswer.is_correct.is_(None),
+            )
+            .group_by(StudentAnswer.attempt_id)
+        ).all()
+    )
+
+    return [
+        TeacherAttemptSummaryOut(
+            attempt_id=att.id,
+            test_id=att.test_id,
+            test_title=(
+                test.title
+                if test is not None
+                else (
+                    f"Ch {ch.chapter_number}: {ch.title} Mastery Assessment"
+                    if ch is not None
+                    else "Chapter Mastery Assessment"
+                )
+            ),
+            chapter_id=att.chapter_id or (test.chapter_id if test is not None else None),
+            chapter_title=ch.title if ch is not None else None,
+            subject_name=subj.name if subj is not None else None,
+            attempt_mode=att.attempt_mode,
+            student_id=sp.id,
+            student_name=stu_user.full_name,
+            status=att.status,
+            total_score=float(att.total_score),
+            max_score=float(att.max_score),
+            accuracy_pct=float(att.accuracy_pct),
+            submitted_at=att.submitted_at,
+            pending_subjective_count=int(pending_counts.get(att.id, 0)),
+        )
+        for att, sp, stu_user, test, ch, subj in filtered
+    ]
+
+
 def evaluate_subjective_attempt(
     db: Session,
     user: User,
@@ -1090,7 +1233,7 @@ def list_student_tests(db: Session, user: User) -> List[StudentTestSummaryOut]:
             .limit(1)
         )
         scm = mastery_map.get(t.chapter_id) if t.chapter_id else None
-        is_unlocked = bool(scm.is_unlocked) if (t.chapter_id and scm is not None) else (False if t.chapter_id else True)
+        is_unlocked = bool(scm.is_unlocked) if (t.chapter_id and scm is not None) else True
         results.append(
             StudentTestSummaryOut(
                 id=t.id,
@@ -1270,7 +1413,7 @@ def start_weekly_test(
         total_marks=float(attempt.max_score),
         started_at=attempt.started_at,
         remaining_seconds=remaining,
-        questions=[_serialize_public_question(db, q, q_marks) for q, q_marks in q_items],
+        questions=_serialize_public_questions_batch(db, [(q, q_marks) for q, q_marks in q_items]),
     )
 
 
@@ -1339,7 +1482,7 @@ def start_chapter_assessment(
             total_marks=float(existing.max_score),
             started_at=existing.started_at,
             remaining_seconds=remaining,
-            questions=[_serialize_public_question(db, q, q_marks) for q, q_marks in q_items],
+            questions=_serialize_public_questions_batch(db, [(q, q_marks) for q, q_marks in q_items]),
         )
 
     published_test = db.scalar(
@@ -1413,7 +1556,7 @@ def start_chapter_assessment(
         total_marks=max_marks,
         started_at=attempt.started_at,
         remaining_seconds=duration_mins * 60,
-        questions=[_serialize_public_question(db, q, q_marks) for q, q_marks, _ in selected_specs],
+        questions=_serialize_public_questions_batch(db, [(q, q_marks) for q, q_marks, _ in selected_specs]),
     )
 
 
@@ -1466,17 +1609,47 @@ def submit_weekly_test(
     touched_concepts: List[uuid.UUID] = []
     answer_outcomes = []
 
+    q_ids = [q_id for q_id, _ in q_specs]
+    questions_by_id = {
+        q.id: q for q in db.scalars(select(Question).where(Question.id.in_(q_ids))).all()
+    }
+    if len(questions_by_id) != len(set(q_ids)):
+        raise HTTPException(status_code=404, detail="Question not found.")
+
+    concept_ids = list({q.concept_id for q in questions_by_id.values()})
+    concepts_by_id = (
+        {c.id: c for c in db.scalars(select(Concept).where(Concept.id.in_(concept_ids))).all()}
+        if concept_ids
+        else {}
+    )
+    mcq_ids = [q.id for q in questions_by_id.values() if q.question_type == "mcq"]
+    options_by_q: dict[uuid.UUID, List[QuestionOption]] = {qid: [] for qid in mcq_ids}
+    if mcq_ids:
+        for opt in db.scalars(
+            select(QuestionOption)
+            .where(QuestionOption.question_id.in_(mcq_ids))
+            .order_by(QuestionOption.question_id.asc(), QuestionOption.order_index.asc())
+        ).all():
+            options_by_q[opt.question_id].append(opt)
+
     for q_id, q_marks in q_specs:
         max_score_total += q_marks
-        q = _get_or_404(db, Question, q_id, "Question")
+        q = questions_by_id[q_id]
         touched_concepts.append(q.concept_id)
-        con = db.get(Concept, q.concept_id)
+        con = concepts_by_id.get(q.concept_id)
         sub = submitted_map.get(q_id)
         sel_opt = sub.selected_option_id if sub else None
         ans_txt = sub.answer_text if sub else None
         t_sec = sub.time_taken_seconds if sub else 0
 
-        is_corr, awarded, _ = _evaluate_single_answer(db, q, q_marks, sel_opt, ans_txt)
+        is_corr, awarded, _ = _evaluate_single_answer(
+            db,
+            q,
+            q_marks,
+            sel_opt,
+            ans_txt,
+            preloaded_options=options_by_q.get(q.id, []) if q.question_type == "mcq" else None,
+        )
         total_score += awarded
         if is_corr is None:
             has_subjective_pending = True
@@ -1581,16 +1754,23 @@ def _build_attempt_review(
         tq_marks = {}
         tq_roles = {}
 
+    mcq_ids = [q.id for _, q in rows if q.question_type == "mcq"]
+    correct_opt_by_q: dict[uuid.UUID, QuestionOption] = {}
+    if mcq_ids:
+        for opt in db.scalars(
+            select(QuestionOption).where(
+                QuestionOption.question_id.in_(mcq_ids),
+                QuestionOption.is_correct.is_(True),
+            )
+        ).all():
+            correct_opt_by_q[opt.question_id] = opt
+
     answer_outs: List[AnswerEvaluationOut] = []
     for ans, q in rows:
         max_m = tq_marks.get(q.id, float(q.marks))
         q_role = tq_roles.get(q.id, "current_chapter")
         if q.question_type == "mcq":
-            corr_opt = db.scalar(
-                select(QuestionOption).where(
-                    QuestionOption.question_id == q.id, QuestionOption.is_correct.is_(True)
-                )
-            )
+            corr_opt = correct_opt_by_q.get(q.id)
             corr_disp = f"{corr_opt.option_label}. {corr_opt.option_text}" if corr_opt else ""
         elif q.question_type == "numerical":
             val = float(q.correct_answer.get("value", 0))

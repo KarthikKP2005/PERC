@@ -34,6 +34,8 @@ import { EmptyState, ErrorState, LoadingState } from '../components/StateViews';
 import { QuestionPaperSetSection } from '../components/QuestionPaperSetSection';
 
 export function AcademicManagementPage() {
+  type AcademicSubTab = 'structure' | 'content' | 'questions' | 'papers';
+  const [subTab, setSubTab] = useState<AcademicSubTab>('structure');
   const [classes, setClasses] = useState<SchoolClass[]>([]);
   const [selectedClassId, setSelectedClassId] = useState<string>('');
   const [subjects, setSubjects] = useState<Subject[]>([]);
@@ -72,11 +74,14 @@ export function AcademicManagementPage() {
   const [materialType, setMaterialType] = useState<'note' | 'pdf' | 'video_link' | 'worksheet'>('note');
   const [materialBody, setMaterialBody] = useState('');
   const [qConceptId, setQConceptId] = useState('');
-  const [qType, setQType] = useState<'mcq' | 'numerical'>('mcq');
+  const [qType, setQType] = useState<'mcq' | 'numerical' | 'subjective'>('mcq');
   const [qDifficulty, setQDifficulty] = useState<'easy' | 'medium' | 'hard'>('easy');
   const [qPrompt, setQPrompt] = useState('');
   const [qExplanation, setQExplanation] = useState('');
   const [qNumericVal, setQNumericVal] = useState('');
+  const [qMarks, setQMarks] = useState('2');
+  const [qReferenceAnswer, setQReferenceAnswer] = useState('');
+  const [qRubric, setQRubric] = useState('');
   const [qOptA, setQOptA] = useState('');
   const [qOptB, setQOptB] = useState('');
   const [qOptC, setQOptC] = useState('');
@@ -278,7 +283,30 @@ export function AcademicManagementPage() {
     }
     try {
       setError(null);
-      if (qType === 'numerical') {
+      if (qType === 'subjective') {
+        const marksVal = Number(qMarks);
+        if (Number.isNaN(marksVal) || marksVal <= 0) {
+          setError('Enter valid positive marks for the subjective question.');
+          return;
+        }
+        if (qRubric.trim().length < 5) {
+          setError('Enter a grading rubric (at least 5 characters) for the subjective question.');
+          return;
+        }
+        await createQuestion({
+          concept_id: targetConcept,
+          question_type: 'subjective',
+          difficulty: qDifficulty,
+          prompt: qPrompt.trim(),
+          correct_answer: {
+            rubric: qRubric.trim(),
+            ...(qReferenceAnswer.trim() ? { reference_answer: qReferenceAnswer.trim() } : {}),
+          },
+          explanation: qExplanation.trim() || qRubric.trim(),
+          marks: marksVal,
+          options: [],
+        });
+      } else if (qType === 'numerical') {
         const val = Number(qNumericVal);
         if (Number.isNaN(val) || !qNumericVal.trim()) {
           setError('Enter a valid numeric answer.');
@@ -320,6 +348,9 @@ export function AcademicManagementPage() {
       setQPrompt('');
       setQExplanation('');
       setQNumericVal('');
+      setQMarks('2');
+      setQReferenceAnswer('');
+      setQRubric('');
       setQOptA('');
       setQOptB('');
       setQOptC('');
@@ -480,6 +511,73 @@ export function AcademicManagementPage() {
       )}
       {error && <ErrorState message={error} onRetry={() => void loadHierarchy()} />}
 
+      {/* Organized Sub-Dashboard Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-2 shadow-sm">
+        <div className="flex flex-wrap gap-1">
+          {(
+            [
+              { key: 'structure', label: `Classes & Chapters (${chapters.length})` },
+              { key: 'content', label: `Concepts & Materials (${concepts.length})` },
+              { key: 'questions', label: `Question Bank (${questions.length})` },
+              { key: 'papers', label: 'Paper Sets' },
+            ] as { key: AcademicSubTab; label: string }[]
+          ).map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              onClick={() => setSubTab(t.key)}
+              className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+                subTab === t.key
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {subTab !== 'structure' && (
+          <div className="flex flex-wrap items-center gap-2 px-1">
+            <select
+              value={selectedSubjectId}
+              onChange={(e) => {
+                setSelectedSubjectId(e.target.value);
+                setSelectedChapterId('');
+                setQConceptId('');
+              }}
+              className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700"
+              aria-label="Active subject"
+            >
+              {subjects.length === 0 && <option value="">No subjects</option>}
+              {subjects.map((s) => (
+                <option key={s.id} value={s.id}>
+                  Subject: {s.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={selectedChapterId}
+              onChange={(e) => {
+                setSelectedChapterId(e.target.value);
+                setQConceptId('');
+              }}
+              className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700"
+              aria-label="Active chapter"
+            >
+              {chapters.length === 0 && <option value="">No chapters</option>}
+              {chapters.map((ch) => (
+                <option key={ch.id} value={ch.id}>
+                  Ch {ch.chapter_number}: {ch.title}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+      </div>
+
+      {subTab === 'structure' && (
+        <div className="space-y-6">
       {/* Class & Academic Year */}
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <h3 className="mb-3 text-sm font-semibold text-slate-900">1. Classes & Academic Years</h3>
@@ -749,8 +847,11 @@ export function AcademicManagementPage() {
           )}
         </section>
       </div>
+        </div>
+      )}
 
-      {/* Concepts & Materials */}
+      {subTab === 'content' && (
+      /* Concepts & Materials */
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
           <h3 className="text-sm font-semibold text-slate-900">4. Concepts</h3>
@@ -1008,8 +1109,10 @@ export function AcademicManagementPage() {
           )}
         </section>
       </div>
+      )}
 
-      {/* Question Bank */}
+      {subTab === 'questions' && (
+      /* Question Bank */
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-slate-900">
@@ -1105,11 +1208,12 @@ export function AcademicManagementPage() {
             </select>
             <select
               value={qType}
-              onChange={(e) => setQType(e.target.value as 'mcq' | 'numerical')}
+              onChange={(e) => setQType(e.target.value as 'mcq' | 'numerical' | 'subjective')}
               className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
             >
               <option value="mcq">Multiple Choice (MCQ)</option>
               <option value="numerical">Numerical</option>
+              <option value="subjective">Subjective</option>
             </select>
             <select
               value={qDifficulty}
@@ -1127,7 +1231,33 @@ export function AcademicManagementPage() {
             placeholder="Question prompt"
             className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
           />
-          {qType === 'numerical' ? (
+          {qType === 'subjective' ? (
+            <div className="space-y-2">
+              <input
+                type="number"
+                step="0.5"
+                min="0.5"
+                value={qMarks}
+                onChange={(e) => setQMarks(e.target.value)}
+                placeholder="Total Marks (e.g. 2, 3, 5)"
+                className="w-40 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+              <textarea
+                value={qReferenceAnswer}
+                onChange={(e) => setQReferenceAnswer(e.target.value)}
+                placeholder="Expected / reference answer (optional)"
+                rows={2}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+              <textarea
+                value={qRubric}
+                onChange={(e) => setQRubric(e.target.value)}
+                placeholder="Detailed grading rubric (required — e.g. step marks breakdown)"
+                rows={2}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          ) : qType === 'numerical' ? (
             <input
               value={qNumericVal}
               onChange={(e) => setQNumericVal(e.target.value)}
@@ -1297,7 +1427,9 @@ export function AcademicManagementPage() {
           </ul>
         )}
       </section>
+      )}
 
+      {subTab === 'papers' && (
       <QuestionPaperSetSection
         selectedSubjectId={selectedSubjectId}
         selectedChapterId={selectedChapterId}
@@ -1307,6 +1439,7 @@ export function AcademicManagementPage() {
         onNotice={setNotice}
         onError={setError}
       />
+      )}
     </div>
   );
 }

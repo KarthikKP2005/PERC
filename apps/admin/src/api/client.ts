@@ -156,6 +156,7 @@ export interface StudentRecord {
   is_active: boolean;
   subject_ids: string[];
   parent_names: string[];
+  parent_phones: string[];
 }
 
 export interface TeacherRecord {
@@ -368,16 +369,26 @@ export const createStudent = (payload: {
   other_board_name?: string | null;
   batch_name?: string;
   roll_number?: string;
+  password?: string;
   subject_ids: string[];
   parent?: {
     email: string;
     full_name: string;
-    phone?: string;
+    phone: string;
     relationship: 'mother' | 'father' | 'guardian';
+    password?: string;
   };
 }) => apiRequest<StudentRecord>('/admin/students', { method: 'POST', body: JSON.stringify(payload) });
-export const updateStudentStatus = (studentId: string, payload: { is_active?: boolean }) =>
+export const updateStudentStatus = (
+  studentId: string,
+  payload: { is_active?: boolean; full_name?: string; password?: string; parent_phone?: string },
+) =>
   apiRequest<StudentRecord>(`/admin/students/${studentId}`, { method: 'PATCH', body: JSON.stringify(payload) });
+
+export const deleteStudent = (studentId: string) =>
+  apiRequest<{ deleted: boolean; student_id: string }>(`/admin/students/${studentId}`, {
+    method: 'DELETE',
+  });
 
 export const listTeachers = () => apiRequest<TeacherRecord[]>('/admin/teachers');
 export const createTeacher = (payload: {
@@ -387,7 +398,29 @@ export const createTeacher = (payload: {
   employee_code?: string;
   subject_expertise: string[];
   qualification?: string;
+  password?: string;
 }) => apiRequest<TeacherRecord>('/admin/teachers', { method: 'POST', body: JSON.stringify(payload) });
+export const updateTeacher = (
+  teacherId: string,
+  payload: {
+    full_name?: string;
+    phone?: string;
+    is_active?: boolean;
+    employee_code?: string;
+    subject_expertise?: string[];
+    qualification?: string;
+    password?: string;
+  },
+) =>
+  apiRequest<TeacherRecord>(`/admin/teachers/${teacherId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+
+export const deleteTeacher = (teacherId: string) =>
+  apiRequest<{ deleted: boolean; teacher_id: string }>(`/admin/teachers/${teacherId}`, {
+    method: 'DELETE',
+  });
 
 export const listTeacherAllocations = () =>
   apiRequest<TeacherAllocation[]>('/admin/allocations/teacher-student');
@@ -451,6 +484,61 @@ export interface AdminAnalyticsOverview {
 
 export const fetchAdminAnalyticsOverview = () =>
   apiRequest<AdminAnalyticsOverview>('/admin/analytics/overview');
+
+export interface AdminStudentAnalytics {
+  progress: {
+    student_id: string;
+    student_name: string;
+    overall_accuracy_pct: number | null;
+    practice_accuracy_pct: number | null;
+    learning_consistency_pct: number | null;
+    total_questions_attempted: number;
+    min_attempts_required: number;
+    subject_performance: {
+      subject_id: string;
+      subject_name: string;
+      attempted_questions: number;
+      accuracy_pct: number | null;
+      mastered_concepts: number;
+      total_core_concepts: number;
+    }[];
+    chapter_progress: {
+      chapter_id: string;
+      chapter_title: string;
+      subject_name: string;
+      total_core_concepts: number;
+      mastered_concepts: number;
+      student_mastery_pct: number;
+      teaching_completed_concepts: number;
+      teaching_completion_pct: number;
+      is_passed?: boolean;
+      chapter_mastery_pct?: number;
+    }[];
+    test_history: {
+      attempt_id: string;
+      title: string;
+      total_score: number;
+      max_score: number;
+      accuracy_pct: number;
+      status: string;
+      submitted_at: string | null;
+    }[];
+  };
+  weak_concepts: {
+    weak_concepts: {
+      concept_id: string;
+      concept_title: string;
+      chapter_title: string;
+      subject_name: string;
+      mastery_status: string;
+      recent_accuracy_pct: number;
+      attempted_count: number;
+    }[];
+  };
+}
+
+export const fetchAdminStudentAnalytics = (studentId: string) =>
+  apiRequest<AdminStudentAnalytics>(`/admin/analytics/students/${studentId}`);
 
 export interface CalendarEvent {
   id: string;
@@ -691,3 +779,71 @@ export const updateAdminTestStatus = (testId: string, status: QuestionSetStatus)
     method: 'PATCH',
     body: JSON.stringify({ status }),
   });
+
+export interface AdminAccountRecord {
+  id: string;
+  email: string;
+  full_name: string;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface AdminSettingsStatus {
+  student_ai_configured: boolean;
+  student_ai_fallback_configured: boolean;
+  student_ai_key_count: number;
+  admin_qgen_configured: boolean;
+  admin_qgen_fallback_configured: boolean;
+  admin_qgen_key_count: number;
+  teacher_ai_configured: boolean;
+  gmail_otp_configured: boolean;
+  gmail_sender_masked: string | null;
+  gemini_model: string;
+}
+
+export const fetchAdminSettingsStatus = () =>
+  apiRequest<AdminSettingsStatus>('/admin/settings/status');
+
+export const listAdminAccounts = () => apiRequest<AdminAccountRecord[]>('/admin/admins');
+
+export const requestAddAdminOtp = (currentAdminPassword: string) =>
+  apiRequest<{ sent: boolean; sent_to_masked: string; expires_in_seconds: number }>(
+    '/admin/admins/request-otp',
+    {
+      method: 'POST',
+      body: JSON.stringify({ current_admin_password: currentAdminPassword }),
+    },
+  );
+
+export const createAdminAccount = (payload: {
+  current_admin_password: string;
+  otp_code: string;
+  full_name: string;
+  email: string;
+  password: string;
+}) =>
+  apiRequest<AdminAccountRecord>('/admin/admins', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const requestDeleteAdminOtp = (adminId: string, currentAdminPassword: string) =>
+  apiRequest<{ sent: boolean; sent_to_masked: string; expires_in_seconds: number }>(
+    `/admin/admins/${adminId}/request-delete-otp`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ current_admin_password: currentAdminPassword }),
+    },
+  );
+
+export const deleteAdminAccount = (
+  adminId: string,
+  payload: { current_admin_password: string; otp_code: string },
+) =>
+  apiRequest<{ deleted: boolean; admin_id: string; email: string }>(
+    `/admin/admins/${adminId}/delete`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );

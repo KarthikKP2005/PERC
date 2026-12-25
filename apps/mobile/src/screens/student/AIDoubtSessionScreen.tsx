@@ -1,4 +1,5 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { ArrowRight, MessageCircleQuestion, Plus, Send, Sparkles, Trash2 } from 'lucide-react-native';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -10,6 +11,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import Animated, { FadeInDown } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   createAIDoubtSession,
@@ -25,18 +27,32 @@ import {
   type StudentAcademicBundle,
 } from '../../api/client';
 import { EmptyState, ErrorState, LoadingState } from '../../components/StateViews';
+import { TypingWave } from '../../components/ui/TypingWave';
+import { useTheme } from '../../context/ThemeContext';
 import type { HomeStackParamList } from '../../navigation/HomeStackNavigator';
+import { CARD_SHADOW, PERC_COLORS } from '../../theme/tokens';
+import { haptics } from '../../utils/haptics';
 
 type Props = NativeStackScreenProps<HomeStackParamList, 'AIDoubtSession'>;
 
 const QUICK_LEARNING_MODES = [
-  { label: 'Simpler explanation', text: 'Please explain this topic in simpler terms with a daily-life example.' },
+  {
+    label: 'Simpler explanation',
+    text: 'Please explain this topic in simpler terms with a daily-life example.',
+  },
   { label: 'Step-by-step', text: 'Break this down into numbered step-by-step instructions.' },
-  { label: 'Hint only', text: 'Give me a hint to think through this instead of giving the final answer.' },
-  { label: 'Follow-up quiz', text: 'Give me a quick 2-question Class 10 practice quiz on this topic.' },
+  {
+    label: 'Hint only',
+    text: 'Give me a hint to think through this instead of giving the final answer.',
+  },
+  {
+    label: 'Follow-up quiz',
+    text: 'Give me a quick 2-question Class 10 practice quiz on this topic.',
+  },
 ];
 
 export function AIDoubtSessionScreen({ route }: Props) {
+  const { colors, isDark } = useTheme();
   const initialSubjectId = route.params?.subjectId;
   const initialChapterId = route.params?.chapterId;
   const initialConceptId = route.params?.conceptId;
@@ -50,6 +66,7 @@ export function AIDoubtSessionScreen({ route }: Props) {
 
   const [inputText, setInputText] = useState('');
   const [sending, setSending] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [lastFailedMessage, setLastFailedMessage] = useState<string | null>(null);
   const [rateRemaining, setRateRemaining] = useState<number | null>(null);
 
@@ -94,7 +111,6 @@ export function AIDoubtSessionScreen({ route }: Props) {
       setSelectedSubjectId(defaultSubj);
       setSelectedChapterId(isInitialEligible ? initialChapterId ?? '' : '');
 
-      // If opened directly from an eligible Class 10 Maths/Science concept, start a contextual session cleanly
       if (isInitialEligible && resolvedInitialSubjectId) {
         const created = await createAIDoubtSession({
           subject_id: resolvedInitialSubjectId,
@@ -135,24 +151,33 @@ export function AIDoubtSessionScreen({ route }: Props) {
     }
   };
 
-  const handleCreateSession = async () => {
+  const handleCreateSession = async (overrideChapterId?: string | null) => {
     if (!selectedSubjectId) {
+      haptics.warning();
       setError('Select an enrolled Class 10 Mathematics or Science subject.');
       return;
     }
+    const chapterToUse =
+      overrideChapterId !== undefined ? overrideChapterId : selectedChapterId;
     try {
+      setCreating(true);
+      haptics.tapLight();
       setError(null);
       setNotice(null);
       setLastFailedMessage(null);
       const created = await createAIDoubtSession({
         subject_id: selectedSubjectId,
-        chapter_id: selectedChapterId || null,
+        chapter_id: chapterToUse || null,
       });
       setActiveDetail(created);
       setSessions((prev) => [created.session, ...prev]);
       setShowPicker(false);
+      haptics.success();
     } catch (err) {
+      haptics.warning();
       setError(err instanceof Error ? err.message : 'Unable to create AI Doubt session.');
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -254,7 +279,7 @@ export function AIDoubtSessionScreen({ route }: Props) {
 
   if (error && !bundle) {
     return (
-      <SafeAreaView className="flex-1 bg-slate-50 p-4">
+      <SafeAreaView className="flex-1 bg-surface p-4">
         <ErrorState message={error} onRetry={() => void loadInitial()} />
       </SafeAreaView>
     );
@@ -273,7 +298,7 @@ export function AIDoubtSessionScreen({ route }: Props) {
 
   if (eligibleSubjects.length === 0) {
     return (
-      <SafeAreaView className="flex-1 bg-slate-50 p-4">
+      <SafeAreaView className="flex-1 bg-surface p-4">
         <EmptyState
           title="AI Doubt Session unavailable"
           description="Enroll in CBSE Class 10 Mathematics or Science to start an AI Doubt Session."
@@ -283,20 +308,24 @@ export function AIDoubtSessionScreen({ route }: Props) {
   }
 
   return (
-    <SafeAreaView edges={['bottom']} className="flex-1 bg-slate-50">
+    <SafeAreaView edges={['bottom']} style={{ flex: 1, backgroundColor: colors.surface }}>
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         className="flex-1"
       >
         {/* Session History Bar */}
-        <View className="border-b border-slate-200 bg-white px-3 py-2.5">
+        <View
+          style={{ backgroundColor: colors.headerBg, borderBottomColor: colors.border }}
+          className="border-b px-3 py-2.5"
+        >
           <View className="flex-row items-center justify-between gap-2">
             <ScrollView horizontal showsHorizontalScrollIndicator={false} className="flex-1">
               <Pressable
                 onPress={() => setShowPicker((prev) => !prev)}
-                className="mr-2 rounded-full bg-brand-600 px-3 py-1.5"
+                className="mr-2 flex-row items-center gap-1 rounded-full bg-navy-900 px-3 py-1.5 active:opacity-85"
               >
-                <Text className="text-xs font-semibold text-white">+ New Chat</Text>
+                <Plus color="#ffffff" size={13} />
+                <Text className="text-xs font-bold text-white">New Chat</Text>
               </Pressable>
               {sessions.map((s) => {
                 const isSelected = activeDetail?.session.id === s.id && !showPicker;
@@ -304,14 +333,16 @@ export function AIDoubtSessionScreen({ route }: Props) {
                   <Pressable
                     key={s.id}
                     onPress={() => void handleOpenSession(s.id)}
-                    className={`mr-2 max-w-[170px] rounded-full border px-3 py-1.5 ${
-                      isSelected ? 'border-brand-600 bg-brand-50' : 'border-slate-200 bg-slate-50'
+                    className={`mr-2 max-w-[175px] rounded-full border px-3 py-1.5 ${
+                      isSelected
+                        ? 'border-brand-500 bg-brand-50'
+                        : 'border-slate-200 bg-slate-50'
                     }`}
                   >
                     <Text
                       numberOfLines={1}
-                      className={`text-xs font-medium ${
-                        isSelected ? 'text-brand-700' : 'text-slate-700'
+                      className={`text-xs font-semibold ${
+                        isSelected ? 'text-brand-700' : 'text-slate-600'
                       }`}
                     >
                       {s.title}
@@ -323,15 +354,17 @@ export function AIDoubtSessionScreen({ route }: Props) {
             {activeDetail && !showPicker ? (
               <Pressable
                 onPress={() => void handleDeleteSession(activeDetail.session.id)}
-                className="rounded-lg border border-rose-200 px-2.5 py-1.5"
+                accessibilityLabel="Delete session"
+                className="flex-row items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 active:opacity-80"
               >
-                <Text className="text-[11px] font-semibold text-rose-700">Delete</Text>
+                <Trash2 color={PERC_COLORS.rose600} size={13} />
+                <Text className="text-[11px] font-bold text-rose-700">Delete</Text>
               </Pressable>
             ) : null}
           </View>
           {activeDetail && !showPicker ? (
-            <Text className="mt-1.5 text-[11px] text-slate-500" numberOfLines={1}>
-              Context: Class 10 • {activeDetail.session.subject_name}
+            <Text className="mt-1.5 text-[11px] font-medium text-slate-500" numberOfLines={1}>
+              Class 10 • {activeDetail.session.subject_name}
               {activeDetail.session.chapter_title ? ` • ${activeDetail.session.chapter_title}` : ''}
               {activeDetail.session.concept_title ? ` • ${activeDetail.session.concept_title}` : ''}
               {rateRemaining !== null ? ` • ${rateRemaining} left/hr` : ''}
@@ -340,30 +373,30 @@ export function AIDoubtSessionScreen({ route }: Props) {
         </View>
 
         {error ? (
-          <View className="mx-3 mt-2 rounded-xl border border-rose-200 bg-rose-50 p-3">
-            <Text className="text-xs text-rose-800">{error}</Text>
+          <View className="mx-3 mt-2 rounded-2xl border border-rose-200 bg-rose-50 p-3">
+            <Text className="text-xs font-medium text-rose-800">{error}</Text>
             <View className="mt-2 flex-row gap-2">
               {lastFailedMessage ? (
                 <Pressable
                   onPress={() => void handleSendMessage(lastFailedMessage)}
-                  className="rounded-lg bg-rose-700 px-3 py-1.5"
+                  className="rounded-xl bg-rose-700 px-3 py-1.5"
                 >
-                  <Text className="text-xs font-semibold text-white">Retry Question</Text>
+                  <Text className="text-xs font-bold text-white">Retry Question</Text>
                 </Pressable>
               ) : (
                 <Pressable
                   onPress={() => void loadInitial()}
-                  className="rounded-lg bg-rose-700 px-3 py-1.5"
+                  className="rounded-xl bg-rose-700 px-3 py-1.5"
                 >
-                  <Text className="text-xs font-semibold text-white">Retry</Text>
+                  <Text className="text-xs font-bold text-white">Retry</Text>
                 </Pressable>
               )}
               {activeDetail ? (
                 <Pressable
                   onPress={() => openTeacherEscalation()}
-                  className="rounded-lg border border-brand-600 bg-white px-3 py-1.5"
+                  className="rounded-xl border border-brand-600 bg-white px-3 py-1.5"
                 >
-                  <Text className="text-xs font-semibold text-brand-700">Ask Teacher Instead</Text>
+                  <Text className="text-xs font-bold text-brand-700">Ask Teacher Instead</Text>
                 </Pressable>
               ) : null}
             </View>
@@ -371,100 +404,187 @@ export function AIDoubtSessionScreen({ route }: Props) {
         ) : null}
 
         {notice ? (
-          <View className="mx-3 mt-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3">
-            <Text className="text-xs text-emerald-900">{notice}</Text>
+          <View className="mx-3 mt-2 rounded-2xl border border-emerald-200 bg-emerald-50 p-3">
+            <Text className="text-xs font-medium text-emerald-900">{notice}</Text>
           </View>
         ) : null}
 
         {showPicker || !activeDetail ? (
-          <ScrollView className="flex-1 p-4">
-            <View className="rounded-2xl border border-slate-200 bg-white p-4">
-              <Text className="text-base font-bold text-slate-900">Start New AI Doubt Session</Text>
-              <Text className="mt-1 text-xs text-slate-500">
-                Choose your CBSE Class 10 subject and optional chapter to ground the AI tutor.
-              </Text>
+          <View className="flex-1">
+            <ScrollView className="flex-1 px-4 pt-3" contentContainerStyle={{ paddingBottom: 24 }}>
+              <View
+                style={[CARD_SHADOW, { backgroundColor: colors.card, borderColor: colors.border }]}
+                className="rounded-3xl border p-5"
+              >
+                <View style={{ backgroundColor: colors.violetSoft }} className="mb-3 h-11 w-11 items-center justify-center rounded-2xl">
+                  <Sparkles color={colors.violet} size={22} />
+                </View>
+                <Text style={{ color: colors.textHeading }} className="text-lg font-extrabold">
+                  Start New AI Doubt Session
+                </Text>
+                <Text style={{ color: colors.textMuted }} className="mt-1 text-xs leading-5">
+                  Pick a subject & chapter, then tap the arrow to start chatting right away.
+                </Text>
 
-              <Text className="mb-1.5 mt-4 text-xs font-semibold text-slate-700">Subject</Text>
-              <View className="flex-row flex-wrap gap-2">
-                {eligibleSubjects.map((s) => (
+                <Text style={{ color: colors.textMuted }} className="mb-2 mt-4 text-xs font-bold uppercase tracking-wider">
+                  Subject
+                </Text>
+                <View className="flex-row flex-wrap gap-2">
+                  {eligibleSubjects.map((s) => (
+                    <Pressable
+                      key={s.id}
+                      onPress={() => {
+                        haptics.selection();
+                        setSelectedSubjectId(s.id);
+                        setSelectedChapterId('');
+                      }}
+                      style={
+                        selectedSubjectId === s.id
+                          ? { backgroundColor: colors.accentSoft, borderColor: colors.accent }
+                          : { backgroundColor: colors.cardElevated, borderColor: colors.border }
+                      }
+                      className="rounded-xl border px-3.5 py-2.5"
+                    >
+                      <Text
+                        style={{ color: selectedSubjectId === s.id ? colors.accent : colors.textSecondary }}
+                        className="text-xs font-bold"
+                      >
+                        {s.name}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+
+                <Text style={{ color: colors.textMuted }} className="mb-2 mt-4 text-xs font-bold uppercase tracking-wider">
+                  Chapter (Optional)
+                </Text>
+                <View className="gap-2">
                   <Pressable
-                    key={s.id}
                     onPress={() => {
-                      setSelectedSubjectId(s.id);
+                      haptics.selection();
                       setSelectedChapterId('');
                     }}
-                    className={`rounded-xl border px-3 py-2 ${
-                      selectedSubjectId === s.id
-                        ? 'border-brand-600 bg-brand-50'
-                        : 'border-slate-200 bg-white'
-                    }`}
+                    style={
+                      selectedChapterId === ''
+                        ? { backgroundColor: colors.accentSoft, borderColor: colors.accent }
+                        : { backgroundColor: colors.cardElevated, borderColor: colors.border }
+                    }
+                    className="flex-row items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5"
                   >
                     <Text
-                      className={`text-xs font-semibold ${
-                        selectedSubjectId === s.id ? 'text-brand-700' : 'text-slate-700'
-                      }`}
+                      style={{ color: selectedChapterId === '' ? colors.accent : colors.textSecondary }}
+                      className="flex-1 text-xs font-semibold"
                     >
-                      {s.name}
+                      General Subject Doubt
                     </Text>
+                    {selectedChapterId === '' ? (
+                      <Pressable
+                        disabled={creating}
+                        onPress={(e) => {
+                          e.stopPropagation();
+                          void handleCreateSession('');
+                        }}
+                        accessibilityRole="button"
+                        accessibilityLabel="Start general subject AI chat"
+                        hitSlop={8}
+                        className="h-8 w-8 items-center justify-center rounded-full bg-brand-600 active:opacity-80"
+                      >
+                        <ArrowRight color="#ffffff" size={16} strokeWidth={2.5} />
+                      </Pressable>
+                    ) : null}
                   </Pressable>
-                ))}
+                  {chaptersForSubj.map((ch) => {
+                    const isSelected = selectedChapterId === ch.id;
+                    return (
+                      <Pressable
+                        key={ch.id}
+                        onPress={() => {
+                          haptics.selection();
+                          setSelectedChapterId(ch.id);
+                        }}
+                        style={
+                          isSelected
+                            ? { backgroundColor: colors.accentSoft, borderColor: colors.accent }
+                            : { backgroundColor: colors.cardElevated, borderColor: colors.border }
+                        }
+                        className="flex-row items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5"
+                      >
+                        <Text
+                          style={{ color: isSelected ? colors.accent : colors.textPrimary }}
+                          className="flex-1 text-xs font-semibold"
+                        >
+                          Ch {ch.chapter_number}: {ch.title}
+                        </Text>
+                        {isSelected ? (
+                          <Pressable
+                            disabled={creating}
+                            onPress={(e) => {
+                              e.stopPropagation();
+                              void handleCreateSession(ch.id);
+                            }}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Start AI chat for ${ch.title}`}
+                            hitSlop={8}
+                            className="h-8 w-8 items-center justify-center rounded-full bg-brand-600 active:opacity-80"
+                          >
+                            <ArrowRight color="#ffffff" size={16} strokeWidth={2.5} />
+                          </Pressable>
+                        ) : null}
+                      </Pressable>
+                    );
+                  })}
+                </View>
               </View>
+            </ScrollView>
 
-              <Text className="mb-1.5 mt-4 text-xs font-semibold text-slate-700">
-                Chapter (Optional)
-              </Text>
-              <View className="space-y-2">
-                <Pressable
-                  onPress={() => setSelectedChapterId('')}
-                  className={`rounded-xl border px-3 py-2 ${
-                    selectedChapterId === ''
-                      ? 'border-brand-600 bg-brand-50'
-                      : 'border-slate-200 bg-white'
-                  }`}
-                >
-                  <Text className="text-xs font-medium text-slate-700">General Subject Doubt</Text>
-                </Pressable>
-                {chaptersForSubj.map((ch) => (
-                  <Pressable
-                    key={ch.id}
-                    onPress={() => setSelectedChapterId(ch.id)}
-                    className={`rounded-xl border px-3 py-2 ${
-                      selectedChapterId === ch.id
-                        ? 'border-brand-600 bg-brand-50'
-                        : 'border-slate-200 bg-white'
-                    }`}
-                  >
-                    <Text className="text-xs font-medium text-slate-800">
-                      Ch {ch.chapter_number}: {ch.title}
-                    </Text>
-                  </Pressable>
-                ))}
-              </View>
-
+            {/* Sticky bottom proceed bar so user never has to scroll past 14 chapters */}
+            <View
+              style={{ backgroundColor: colors.headerBg, borderTopColor: colors.border }}
+              className="border-t px-4 pb-5 pt-3"
+            >
               <Pressable
+                disabled={creating || !selectedSubjectId}
                 onPress={() => void handleCreateSession()}
-                className="mt-5 items-center rounded-xl bg-brand-600 py-3"
+                style={{ backgroundColor: isDark ? PERC_COLORS.indigo500 : PERC_COLORS.indigo600, opacity: creating || !selectedSubjectId ? 0.6 : 1 }}
+                className="flex-row items-center justify-center gap-2 rounded-2xl py-3.5 active:opacity-85"
               >
-                <Text className="text-sm font-semibold text-white">Start AI Chat</Text>
+                <Sparkles color="#ffffff" size={16} />
+                <Text className="text-sm font-bold text-white">
+                  {creating ? 'Starting Chat...' : 'Start AI Chat'}
+                </Text>
+                {!creating ? <ArrowRight color="#ffffff" size={17} strokeWidth={2.5} /> : null}
               </Pressable>
             </View>
-          </ScrollView>
+          </View>
         ) : (
           <>
             <ScrollView
               ref={scrollRef}
               className="flex-1 px-3 pt-3"
-              contentContainerStyle={{ paddingBottom: 16 }}
+              contentContainerStyle={{ paddingBottom: 18 }}
+              keyboardShouldPersistTaps="handled"
             >
               {activeDetail.messages.length === 0 ? (
-                <View className="mb-3 rounded-2xl border border-brand-100 bg-white p-4">
-                  <Text className="text-sm font-bold text-slate-900">
-                    Hi! I'm your CBSE Class 10 AI Doubt Assistant
+                <View
+                  style={CARD_SHADOW}
+                  className="mb-3 rounded-3xl border border-violet-200/80 bg-white p-5"
+                >
+                  <View className="mb-2.5 flex-row items-center gap-2">
+                    <View className="h-9 w-9 items-center justify-center rounded-xl bg-violet-100">
+                      <Sparkles color={PERC_COLORS.violet600} size={18} />
+                    </View>
+                    <Text className="flex-1 text-sm font-extrabold text-navy-900">
+                      Hi! I'm your CBSE Class 10 AI Tutor
+                    </Text>
+                  </View>
+                  <Text className="text-xs leading-5 text-slate-600">
+                    Ask anything about{' '}
+                    {activeDetail.session.concept_title ??
+                      activeDetail.session.chapter_title ??
+                      activeDetail.session.subject_name}
+                    . Request simple explanations, step-by-step solutions, hints, or a quick quiz.
                   </Text>
-                  <Text className="mt-1 text-xs leading-5 text-slate-600">
-                    Ask anything about {activeDetail.session.concept_title ?? activeDetail.session.chapter_title ?? activeDetail.session.subject_name}. You can ask for simple explanations, step-by-step solutions, hints, or a quick quiz.
-                  </Text>
-                  <Text className="mt-2 text-[11px] font-semibold uppercase text-slate-500">
+                  <Text className="mt-3 text-[10px] font-bold uppercase tracking-wider text-slate-400">
                     Suggested Questions
                   </Text>
                   <View className="mt-2 gap-2">
@@ -472,9 +592,9 @@ export function AIDoubtSessionScreen({ route }: Props) {
                       <Pressable
                         key={idx}
                         onPress={() => void handleSendMessage(prompt)}
-                        className="rounded-xl border border-brand-200 bg-brand-50 px-3 py-2 active:opacity-80"
+                        className="rounded-xl border border-brand-200 bg-brand-50 px-3.5 py-2.5 active:opacity-80"
                       >
-                        <Text className="text-xs font-medium text-brand-800">{prompt}</Text>
+                        <Text className="text-xs font-semibold text-brand-800">{prompt}</Text>
                       </Pressable>
                     ))}
                   </View>
@@ -483,21 +603,26 @@ export function AIDoubtSessionScreen({ route }: Props) {
                 activeDetail.messages.map((msg: AIDoubtMessageItem) => {
                   const isStudent = msg.role === 'student';
                   return (
-                    <View
+                    <Animated.View
                       key={msg.id}
+                      entering={FadeInDown.duration(260).springify().damping(18)}
+                      style={!isStudent ? CARD_SHADOW : undefined}
                       className={`mb-3 max-w-[88%] rounded-2xl p-3.5 ${
                         isStudent
-                          ? 'self-end bg-brand-600'
-                          : 'self-start border border-slate-200 bg-white'
+                          ? 'self-end rounded-br-sm bg-brand-600'
+                          : 'self-start rounded-bl-sm border border-slate-200/80 bg-white'
                       }`}
                     >
-                      <Text
-                        className={`text-[10px] font-bold uppercase ${
-                          isStudent ? 'text-brand-100' : 'text-brand-700'
-                        }`}
-                      >
-                        {isStudent ? 'You' : 'PERC AI Tutor • CBSE Class 10'}
-                      </Text>
+                      <View className="flex-row items-center gap-1">
+                        {!isStudent ? <Sparkles color={PERC_COLORS.violet600} size={11} /> : null}
+                        <Text
+                          className={`text-[10px] font-bold uppercase tracking-wide ${
+                            isStudent ? 'text-brand-100' : 'text-violet-700'
+                          }`}
+                        >
+                          {isStudent ? 'You' : 'PERC AI Tutor • CBSE Class 10'}
+                        </Text>
+                      </View>
                       <Text
                         className={`mt-1 text-sm leading-5 ${
                           isStudent ? 'text-white' : 'text-slate-800'
@@ -510,42 +635,48 @@ export function AIDoubtSessionScreen({ route }: Props) {
                           AI guidance — verify critical exam steps with your teacher.
                         </Text>
                       ) : null}
-                    </View>
+                    </Animated.View>
                   );
                 })
               )}
 
               {sending ? (
-                <View className="mb-3 flex-row items-center gap-2 self-start rounded-2xl border border-slate-200 bg-white px-4 py-3">
-                  <ActivityIndicator size="small" color="#2952e3" />
-                  <Text className="text-xs font-medium text-slate-600">
-                    PERC AI Tutor is thinking...
+                <Animated.View
+                  entering={FadeInDown.duration(200)}
+                  style={CARD_SHADOW}
+                  className="mb-3 flex-row items-center gap-3 self-start rounded-2xl border border-slate-200/80 bg-white px-4 py-3"
+                >
+                  <TypingWave color={PERC_COLORS.violet600} />
+                  <Text className="text-xs font-semibold text-slate-500">
+                    Thinking...
                   </Text>
-                </View>
+                </Animated.View>
               ) : null}
 
               {escalateOpen ? (
                 <View className="mt-2 rounded-2xl border border-amber-200 bg-amber-50 p-4">
-                  <Text className="text-xs font-bold uppercase text-amber-900">
+                  <Text className="text-xs font-bold uppercase tracking-wider text-amber-900">
                     Still confused? Ask your teacher
                   </Text>
-                  <Text className="mt-1 text-xs text-amber-800">
-                    This sends your question directly to your assigned teacher via Topic Doubt Clearance.
+                  <Text className="mt-1 text-xs leading-4 text-amber-800">
+                    This sends your question directly to your assigned teacher via Topic Doubt
+                    Clearance.
                   </Text>
                   <TextInput
                     value={escalateText}
                     onChangeText={setEscalateText}
                     placeholder="Write or refine your doubt for the teacher..."
+                    placeholderTextColor="#94a3b8"
                     multiline
-                    className="mt-2 rounded-xl border border-amber-300 bg-white px-3 py-2 text-sm text-slate-900"
+                    className="mt-2 rounded-xl border border-amber-300 bg-white px-3.5 py-2.5 text-sm text-slate-900"
                   />
                   <View className="mt-3 flex-row gap-2">
                     <Pressable
                       disabled={escalating}
                       onPress={() => void handleEscalateSubmit()}
-                      className="flex-1 items-center rounded-xl bg-brand-600 py-2.5"
+                      className="flex-1 items-center rounded-xl bg-brand-600 py-2.5 active:opacity-85"
                     >
-                      <Text className="text-xs font-semibold text-white">
+                      <Text className="text-xs font-bold text-white">
                         {escalating ? 'Sending...' : 'Send to Teacher'}
                       </Text>
                     </Pressable>
@@ -553,7 +684,7 @@ export function AIDoubtSessionScreen({ route }: Props) {
                       onPress={() => setEscalateOpen(false)}
                       className="items-center rounded-xl border border-slate-300 bg-white px-4 py-2.5"
                     >
-                      <Text className="text-xs font-semibold text-slate-700">Cancel</Text>
+                      <Text className="text-xs font-bold text-slate-700">Cancel</Text>
                     </Pressable>
                   </View>
                 </View>
@@ -561,13 +692,14 @@ export function AIDoubtSessionScreen({ route }: Props) {
             </ScrollView>
 
             {/* Quick Mode Pills + Teacher Escalation Trigger */}
-            <View className="border-t border-slate-200 bg-white px-3 pt-2">
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mb-2">
+            <View className="border-t border-slate-200/80 bg-white px-3 pb-2 pt-2.5">
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mb-2.5">
                 <Pressable
                   onPress={() => openTeacherEscalation()}
-                  className="mr-2 rounded-full border border-amber-300 bg-amber-50 px-3 py-1"
+                  className="mr-2 flex-row items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-3 py-1.5"
                 >
-                  <Text className="text-[11px] font-semibold text-amber-900">
+                  <MessageCircleQuestion color={PERC_COLORS.amber600} size={13} />
+                  <Text className="text-[11px] font-bold text-amber-900">
                     Still confused? Ask your teacher
                   </Text>
                 </Pressable>
@@ -576,30 +708,34 @@ export function AIDoubtSessionScreen({ route }: Props) {
                     key={mode.label}
                     disabled={sending}
                     onPress={() => void handleSendMessage(mode.text)}
-                    className="mr-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1"
+                    className="mr-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 active:opacity-80"
                   >
-                    <Text className="text-[11px] font-medium text-slate-700">{mode.label}</Text>
+                    <Text className="text-[11px] font-semibold text-slate-700">{mode.label}</Text>
                   </Pressable>
                 ))}
               </ScrollView>
 
-              <View className="mb-2 flex-row items-end gap-2">
+              <View className="flex-row items-end gap-2">
                 <TextInput
                   value={inputText}
                   onChangeText={setInputText}
                   placeholder="Ask a CBSE Class 10 Maths or Science doubt..."
+                  placeholderTextColor="#94a3b8"
                   multiline
                   maxLength={1500}
-                  className="max-h-24 flex-1 rounded-xl border border-slate-300 bg-slate-50 px-3 py-2.5 text-sm text-slate-900"
+                  className="max-h-24 flex-1 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900"
                 />
                 <Pressable
                   disabled={sending || !inputText.trim()}
                   onPress={() => void handleSendMessage()}
-                  className={`rounded-xl px-4 py-3 ${
-                    sending || !inputText.trim() ? 'bg-brand-500/50' : 'bg-brand-600 active:opacity-80'
+                  accessibilityLabel="Send message"
+                  className={`h-11 w-11 items-center justify-center rounded-2xl ${
+                    sending || !inputText.trim()
+                      ? 'bg-brand-500/40'
+                      : 'bg-brand-600 active:opacity-85'
                   }`}
                 >
-                  <Text className="text-xs font-bold text-white">Send</Text>
+                  <Send color="#ffffff" size={17} />
                 </Pressable>
               </View>
             </View>

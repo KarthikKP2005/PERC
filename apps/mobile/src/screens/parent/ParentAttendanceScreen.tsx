@@ -3,28 +3,24 @@ import { useCallback, useRef, useState } from 'react';
 import { Text, View } from 'react-native';
 import {
   fetchParentChildAttendance,
-  fetchParentOverview,
   type ParentAttendanceSummary,
 } from '../../api/client';
+import { ParentChildSelector } from '../../components/ParentChildSelector';
 import { EmptyState, ErrorState, LoadingState, MetricCard, ScreenContainer } from '../../components/StateViews';
+import { useParentChild } from '../../context/ParentChildContext';
 
 export function ParentAttendanceScreen() {
+  const { childrenList, selectedChildId, setSelectedChildId, refreshChildren } = useParentChild();
   const [summary, setSummary] = useState<ParentAttendanceSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const hasLoadedRef = useRef(false);
 
-  const load = useCallback(async () => {
-    if (!hasLoadedRef.current) setLoading(true);
+  const loadForChild = useCallback(async (studentId: string) => {
     setError(null);
+    setLoading(true);
     try {
-      const overview = await fetchParentOverview();
-      if (overview.children.length === 0) {
-        setSummary(null);
-        hasLoadedRef.current = true;
-        return;
-      }
-      setSummary(await fetchParentChildAttendance(overview.children[0].student_id));
+      setSummary(await fetchParentChildAttendance(studentId));
       hasLoadedRef.current = true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load attendance.');
@@ -32,6 +28,30 @@ export function ParentAttendanceScreen() {
       setLoading(false);
     }
   }, []);
+
+  const load = useCallback(async () => {
+    if (!hasLoadedRef.current) setLoading(true);
+    setError(null);
+    try {
+      const resolvedId = await refreshChildren();
+      if (!resolvedId) {
+        setSummary(null);
+        hasLoadedRef.current = true;
+        return;
+      }
+      setSummary(await fetchParentChildAttendance(resolvedId));
+      hasLoadedRef.current = true;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load attendance.');
+    } finally {
+      setLoading(false);
+    }
+  }, [refreshChildren]);
+
+  const handleSelectChild = (studentId: string) => {
+    setSelectedChildId(studentId);
+    void loadForChild(studentId);
+  };
 
   useFocusEffect(
     useCallback(() => {
@@ -60,6 +80,11 @@ export function ParentAttendanceScreen() {
 
   return (
     <ScreenContainer>
+      <ParentChildSelector
+        childrenList={childrenList}
+        selectedChildId={selectedChildId}
+        onSelect={handleSelectChild}
+      />
       <Text className="text-xl font-bold text-slate-900">{summary.student_name} — Attendance</Text>
       <Text className="mb-4 mt-1 text-xs text-slate-500">
         Present: {summary.present_days} • Absent: {summary.absent_days} • Late: {summary.late_days}

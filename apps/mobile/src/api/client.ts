@@ -1,4 +1,26 @@
+import * as FileSystem from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
+import { Linking } from 'react-native';
 import { supabase } from '../lib/supabase';
+
+const BASE64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  let result = '';
+  const len = bytes.length;
+  for (let i = 0; i < len; i += 3) {
+    const a = bytes[i];
+    const b = i + 1 < len ? bytes[i + 1] : 0;
+    const c = i + 2 < len ? bytes[i + 2] : 0;
+    const triplet = (a << 16) | (b << 8) | c;
+    result +=
+      BASE64_CHARS[(triplet >> 18) & 63] +
+      BASE64_CHARS[(triplet >> 12) & 63] +
+      (i + 1 < len ? BASE64_CHARS[(triplet >> 6) & 63] : '=') +
+      (i + 2 < len ? BASE64_CHARS[triplet & 63] : '=');
+  }
+  return result;
+}
 
 const API_BASE_URL = process.env.EXPO_PUBLIC_API_BASE_URL ?? 'http://10.0.2.2:8000/api/v1';
 
@@ -291,7 +313,12 @@ export interface TeacherTestDetailItem extends TeacherTestItem {
 
 export interface TeacherAttemptSummary {
   attempt_id: string;
-  test_id: string;
+  test_id: string | null;
+  test_title?: string | null;
+  chapter_id?: string | null;
+  chapter_title?: string | null;
+  subject_name?: string | null;
+  attempt_mode?: string;
   student_id: string;
   student_name: string;
   status: string;
@@ -555,6 +582,8 @@ export interface TeacherAssignedStudent {
   batch_name: string | null;
   subject_id: string;
   subject_name: string;
+  parent_name?: string | null;
+  parent_phone?: string | null;
 }
 
 export interface TeacherAcademicBundle {
@@ -567,6 +596,16 @@ export interface TeacherAcademicBundle {
 export interface StudentAcademicBundle {
   subjects: SubjectItem[];
   chapters: ChapterItem[];
+}
+
+export class ApiError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
 }
 
 async function apiRequest<T>(path: string, init?: RequestInit, timeoutMs = 25000): Promise<T> {
@@ -606,7 +645,7 @@ async function apiRequest<T>(path: string, init?: RequestInit, timeoutMs = 25000
 
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new Error(body?.detail ?? `Request failed with status ${response.status}`);
+    throw new ApiError(body?.detail ?? `Request failed with status ${response.status}`, response.status);
   }
 
   if (response.status === 204) {
@@ -754,6 +793,8 @@ export const updateTeacherTestStatus = (testId: string, status: 'draft' | 'publi
   });
 export const fetchTeacherTestAttempts = (testId: string) =>
   apiRequest<TeacherAttemptSummary[]>(`/teacher/tests/${testId}/attempts`);
+export const fetchTeacherPendingGradingAttempts = () =>
+  apiRequest<TeacherAttemptSummary[]>('/teacher/attempts/pending-grading');
 
 export const fetchStudentProgress = () =>
   apiRequest<StudentProgress>('/student/analytics/progress');
@@ -815,8 +856,129 @@ export const reviewTeacherIntervention = (
       notify_parent: true,
     }),
   });
-export const generateTeacherStudentReport = (studentId: string) =>
-  apiRequest<WeeklyReportItem>(`/teacher/reports/generate/${studentId}`, { method: 'POST' });
+export const generateTeacherStudentReport = (
+  studentId: string,
+  payload?: { teacher_feedback?: string; concepts_taught?: string[] },
+) =>
+  apiRequest<WeeklyReportItem>(`/teacher/reports/generate/${studentId}`, {
+    method: 'POST',
+    body: payload ? JSON.stringify(payload) : undefined,
+  });
+
+export interface SharedPdfReportResult {
+  fileUri: string;
+  fileName: string;
+  sizeBytes: number;
+  shared: boolean;
+}
+
+export function formatWhatsAppDigits(rawPhone?: string | null): string | null {
+  if (!rawPhone) return null;
+  const digits = rawPhone.replace(/\D/g, '');
+  if (digits.length < 10) return null;
+  if (digits.length === 10) return `91${digits}`;
+  return digits;
+}
+
+export async function openWhatsAppChatForPhone(rawPhone: string): Promise<boolean> {
+  const digits = formatWhatsAppDigits(rawPhone);
+  if (!digits) return false;
+  const appUrl = `whatsapp://send?phone=${digits}`;
+  const webUrl = `https://wa.me/${digits}`;
+  const canApp = await Linking.canOpenURL(appUrl).catch(() => false);
+  if (canApp) {
+    await Linking.openURL(appUrl);
+    return true;
+  }
+  await Linking.openURL(webUrl);
+  return true;
+}
+
+export async function attachLocalPdfToShareSheet(fileUri: string, studentName: string): Promise<boolean> {
+  const canShare = await Sharing.isAvailableAsync();
+  if (!canShare) return false;
+  await Sharing.shareAsync(fileUri, {
+    mimeType: 'application/pdf',
+    dialogTitle: `Share ${studentName}'s PERC Weekly Report PDF`,
+    UTI: 'com.adobe.pdf',
+  });
+  return true;
+}
+
+export const shareTeacherWeeklyReportPdf = async (
+  studentId: string,
+  studentName: string,
+  payload?: { teacher_feedback?: string; concepts_taught?: string[] },
+  options?: { autoShare?: boolean },
+): Promise<SharedPdfReportResult> => {
+  const sessionRes = supabase ? await supabase.auth.getSession() : { data: { session: null } };
+  const token = sessionRes.data.session?.access_token;
+  if (!token) {
+    throw new Error('Authentication session not found. Please sign in again.');
+  }
+
+  const res = await fetch(`${API_BASE_URL}/teacher/reports/pdf/${studentId}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload ?? {}),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(body?.detail ?? `Unable to generate PDF report (${res.status}).`);
+  }
+
+  const buffer = await res.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  if (bytes.byteLength < 10) {
+    throw new Error('Generated PDF file appears empty.');
+  }
+
+  // Verify the server returned actual PDF bytes (%PDF-)
+  const header = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]);
+  if (header !== '%PDF-') {
+    throw new Error('Server did not return a valid PDF document.');
+  }
+
+  const safeStudent = studentName.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'Student';
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const fileName = `PERC_Weekly_Report_${safeStudent}_${todayStr}.pdf`;
+  const targetDir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
+  if (!targetDir) {
+    throw new Error('Device storage directory is unavailable for saving the PDF.');
+  }
+
+  const fileUri = `${targetDir}${fileName}`;
+  await FileSystem.writeAsStringAsync(fileUri, uint8ArrayToBase64(bytes), {
+    encoding: FileSystem.EncodingType.Base64,
+  });
+
+  let shared = false;
+  if (options?.autoShare !== false) {
+    shared = await attachLocalPdfToShareSheet(fileUri, studentName);
+  }
+
+  return {
+    fileUri,
+    fileName,
+    sizeBytes: bytes.byteLength,
+    shared,
+  };
+};
+
+export const assignTeacherTestToStudents = (
+  testId: string,
+  payload: { student_ids: string[]; due_days?: number; note?: string },
+) =>
+  apiRequest<{ test_id: string; assigned_count: number }>(
+    `/teacher/tests/${testId}/assign-students`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
 
 export const fetchParentChildProgress = (studentId: string) =>
   apiRequest<ParentChildDetail>(`/parent/children/${studentId}/progress`);

@@ -21,3 +21,12 @@ app.add_middleware(
 )
 
 app.include_router(api_router, prefix=settings.api_v1_prefix)
+
+
+@app.get("/", tags=["System"])
+def root_status() -> dict[str, str]:
+    return {
+        "service": settings.app_name,
+        "status": "ok",
+        "health": f"{settings.api_v1_prefix}/health",
+    }

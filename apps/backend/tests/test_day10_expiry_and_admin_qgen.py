@@ -232,6 +232,21 @@ def test_doubt_3hour_expiry_after_reply_or_mark_read(day10_env):
         preserved_d2 = db.get(TopicDoubt, uuid.UUID(d2["id"]))
         assert preserved_d2 is not None and preserved_d2.expired_at is not None
 
+    # After 24h from student_read_at, d2 is permanently deleted from server/admin view
+    purge_ts = datetime.now(timezone.utc) - timedelta(hours=24, minutes=5)
+    with SessionLocal() as db:
+        row2 = db.get(TopicDoubt, uuid.UUID(d2["id"]))
+        row2.student_read_at = purge_ts
+        db.commit()
+
+    admin_hdr = day10_env["admin_hdr"]
+    admin_ids = [x["id"] for x in client.get("/api/v1/admin/doubts", headers=admin_hdr).json()]
+    assert d2["id"] not in admin_ids
+    assert client.get(f"/api/v1/admin/doubts/{d2['id']}", headers=admin_hdr).status_code == 404
+    assert d1["id"] in admin_ids  # unread d1 remains preserved until read + 24h
+    with SessionLocal() as db:
+        assert db.get(TopicDoubt, uuid.UUID(d2["id"])) is None
+
 
 def test_admin_only_ai_question_generator(day10_env):
     client = day10_env["client"]

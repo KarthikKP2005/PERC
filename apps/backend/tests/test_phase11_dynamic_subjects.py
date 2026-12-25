@@ -120,6 +120,7 @@ def test_dynamic_subject_lifecycle_and_empty_states(dynamic_env):
             "parent": {
                 "email": "parent@perc.edu",
                 "full_name": "Kavita Kumar",
+                "phone": "+919876543210",
                 "relationship": "mother",
             },
         },

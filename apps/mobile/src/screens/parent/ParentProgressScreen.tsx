@@ -3,28 +3,24 @@ import { useCallback, useRef, useState } from 'react';
 import { Text, View } from 'react-native';
 import {
   fetchParentChildProgress,
-  fetchParentOverview,
   type ParentChildDetail,
 } from '../../api/client';
+import { ParentChildSelector } from '../../components/ParentChildSelector';
 import { EmptyState, ErrorState, LoadingState, MetricCard, ScreenContainer } from '../../components/StateViews';
+import { useParentChild } from '../../context/ParentChildContext';
 
 export function ParentProgressScreen() {
+  const { childrenList, selectedChildId, setSelectedChildId, refreshChildren } = useParentChild();
   const [detail, setDetail] = useState<ParentChildDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const hasLoadedRef = useRef(false);
 
-  const load = useCallback(async () => {
-    if (!hasLoadedRef.current) setLoading(true);
+  const loadForChild = useCallback(async (studentId: string) => {
     setError(null);
+    setLoading(true);
     try {
-      const overview = await fetchParentOverview();
-      if (overview.children.length === 0) {
-        setDetail(null);
-        hasLoadedRef.current = true;
-        return;
-      }
-      setDetail(await fetchParentChildProgress(overview.children[0].student_id));
+      setDetail(await fetchParentChildProgress(studentId));
       hasLoadedRef.current = true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load child progress.');
@@ -32,6 +28,30 @@ export function ParentProgressScreen() {
       setLoading(false);
     }
   }, []);
+
+  const load = useCallback(async () => {
+    if (!hasLoadedRef.current) setLoading(true);
+    setError(null);
+    try {
+      const resolvedId = await refreshChildren();
+      if (!resolvedId) {
+        setDetail(null);
+        hasLoadedRef.current = true;
+        return;
+      }
+      setDetail(await fetchParentChildProgress(resolvedId));
+      hasLoadedRef.current = true;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load child progress.');
+    } finally {
+      setLoading(false);
+    }
+  }, [refreshChildren]);
+
+  const handleSelectChild = (studentId: string) => {
+    setSelectedChildId(studentId);
+    void loadForChild(studentId);
+  };
 
   useFocusEffect(
     useCallback(() => {
@@ -60,6 +80,11 @@ export function ParentProgressScreen() {
 
   return (
     <ScreenContainer>
+      <ParentChildSelector
+        childrenList={childrenList}
+        selectedChildId={selectedChildId}
+        onSelect={handleSelectChild}
+      />
       <Text className="text-xl font-bold text-slate-900">{detail.student_name} — Progress</Text>
       <Text className="mb-4 mt-1 text-xs text-slate-500">
         {detail.class_name ?? 'Active Class'} • Syllabus, Tests, Concepts & Teacher Feedback

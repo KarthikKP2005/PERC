@@ -94,7 +94,7 @@ def doubt_env():
                 "class_id": cls_id,
                 "academic_year": "2026-2027",
                 "subject_ids": [math_id],
-                "parent": {"email": "parent@perc.edu", "full_name": "Rajesh Verma", "relationship": "father"},
+                "parent": {"email": "parent@perc.edu", "full_name": "Rajesh Verma", "phone": "+919876543210", "relationship": "father"},
             },
         ).json()
         client.post(

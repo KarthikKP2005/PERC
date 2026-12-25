@@ -653,12 +653,15 @@ def trigger_exam_reminders(db: Session, settings: Settings, days_ahead: int = 7)
 
 
 DOUBT_EXPIRY_HOURS = 3
+ADMIN_READ_PURGE_HOURS = 24
 
 
 def _prune_expired_doubts_and_notifications(db: Session) -> datetime:
-    """Soft-expire doubts 3 hours after reply, resolution, or student read; prune read notifications >3h."""
+    """Soft-expire doubts after 3h for active queues; permanently delete read doubts after 24h."""
     now = _utcnow()
     cutoff = now - timedelta(hours=DOUBT_EXPIRY_HOURS)
+    admin_purge_cutoff = now - timedelta(hours=ADMIN_READ_PURGE_HOURS)
+
     expired_doubts = db.execute(
         update(TopicDoubt)
         .where(
@@ -671,13 +674,36 @@ def _prune_expired_doubts_and_notifications(db: Session) -> datetime:
         )
         .values(expired_at=now)
     )
+
+    purge_ids = list(
+        db.scalars(
+            select(TopicDoubt.id).where(
+                TopicDoubt.student_read_at.is_not(None),
+                TopicDoubt.student_read_at <= admin_purge_cutoff,
+            )
+        ).all()
+    )
+    purged_count = 0
+    if purge_ids:
+        db.execute(
+            delete(TopicDoubtMessage).where(TopicDoubtMessage.doubt_id.in_(purge_ids))
+        )
+        purged_res = db.execute(
+            delete(TopicDoubt).where(TopicDoubt.id.in_(purge_ids))
+        )
+        purged_count = purged_res.rowcount or 0
+
     deleted_notifs = db.execute(
         delete(Notification).where(
             Notification.is_read.is_(True),
             Notification.updated_at <= cutoff,
         )
     )
-    if (expired_doubts.rowcount or 0) > 0 or (deleted_notifs.rowcount or 0) > 0:
+    if (
+        (expired_doubts.rowcount or 0) > 0
+        or purged_count > 0
+        or (deleted_notifs.rowcount or 0) > 0
+    ):
         db.commit()
     return cutoff
 

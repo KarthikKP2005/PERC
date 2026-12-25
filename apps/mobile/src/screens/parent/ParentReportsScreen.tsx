@@ -3,28 +3,24 @@ import { useCallback, useRef, useState } from 'react';
 import { Text, View } from 'react-native';
 import {
   fetchParentChildReports,
-  fetchParentOverview,
   type WeeklyReportItem,
 } from '../../api/client';
+import { ParentChildSelector } from '../../components/ParentChildSelector';
 import { EmptyState, ErrorState, LoadingState, ScreenContainer } from '../../components/StateViews';
+import { useParentChild } from '../../context/ParentChildContext';
 
 export function ParentReportsScreen() {
+  const { childrenList, selectedChildId, setSelectedChildId, refreshChildren } = useParentChild();
   const [reports, setReports] = useState<WeeklyReportItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const hasLoadedRef = useRef(false);
 
-  const load = useCallback(async () => {
-    if (!hasLoadedRef.current) setLoading(true);
+  const loadForChild = useCallback(async (studentId: string) => {
     setError(null);
+    setLoading(true);
     try {
-      const overview = await fetchParentOverview();
-      if (overview.children.length === 0) {
-        setReports([]);
-        hasLoadedRef.current = true;
-        return;
-      }
-      setReports(await fetchParentChildReports(overview.children[0].student_id));
+      setReports(await fetchParentChildReports(studentId));
       hasLoadedRef.current = true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load weekly reports.');
@@ -32,6 +28,30 @@ export function ParentReportsScreen() {
       setLoading(false);
     }
   }, []);
+
+  const load = useCallback(async () => {
+    if (!hasLoadedRef.current) setLoading(true);
+    setError(null);
+    try {
+      const resolvedId = await refreshChildren();
+      if (!resolvedId) {
+        setReports([]);
+        hasLoadedRef.current = true;
+        return;
+      }
+      setReports(await fetchParentChildReports(resolvedId));
+      hasLoadedRef.current = true;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load weekly reports.');
+    } finally {
+      setLoading(false);
+    }
+  }, [refreshChildren]);
+
+  const handleSelectChild = (studentId: string) => {
+    setSelectedChildId(studentId);
+    void loadForChild(studentId);
+  };
 
   useFocusEffect(
     useCallback(() => {
@@ -50,6 +70,11 @@ export function ParentReportsScreen() {
 
   return (
     <ScreenContainer>
+      <ParentChildSelector
+        childrenList={childrenList}
+        selectedChildId={selectedChildId}
+        onSelect={handleSelectChild}
+      />
       <Text className="text-xl font-bold text-slate-900">Weekly Progress Reports</Text>
       <Text className="mb-4 mt-1 text-xs text-slate-500">
         In-app weekly summaries with simulated WhatsApp parent delivery status.

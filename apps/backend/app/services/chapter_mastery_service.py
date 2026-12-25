@@ -52,7 +52,7 @@ def ensure_student_subject_progression(
     student_id: uuid.UUID,
     subject_id: uuid.UUID,
 ) -> List[StudentChapterMastery]:
-    """Ensure StudentChapterMastery rows exist and sequential unlocks match pass state."""
+    """Ensure StudentChapterMastery rows exist; all published chapters are unlocked."""
     chapters = list(
         db.scalars(
             select(Chapter)
@@ -79,9 +79,8 @@ def ensure_student_subject_progression(
 
     now = _utcnow()
     ordered_rows: List[StudentChapterMastery] = []
-    prev_passed = False
 
-    for idx, ch in enumerate(chapters):
+    for ch in chapters:
         scm = by_chapter.get(ch.id)
         if scm is None:
             scm = StudentChapterMastery(
@@ -91,17 +90,15 @@ def ensure_student_subject_progression(
                 best_mastery_pct=0.0,
                 total_attempts=0,
                 is_passed=False,
-                is_unlocked=(idx == 0 or prev_passed),
-                first_unlocked_at=now if (idx == 0 or prev_passed) else None,
+                is_unlocked=True,
+                first_unlocked_at=now,
             )
             db.add(scm)
         else:
-            if idx == 0 or prev_passed:
-                if not scm.is_unlocked:
-                    scm.is_unlocked = True
-                if scm.first_unlocked_at is None:
-                    scm.first_unlocked_at = now
-        prev_passed = bool(scm.is_passed)
+            if not scm.is_unlocked:
+                scm.is_unlocked = True
+            if scm.first_unlocked_at is None:
+                scm.first_unlocked_at = now
         ordered_rows.append(scm)
 
     try:
@@ -118,14 +115,12 @@ def ensure_student_subject_progression(
         )
         by_chapter = {row.chapter_id: row for row in existing_rows}
         ordered_rows = []
-        prev_passed = False
-        for idx, ch in enumerate(chapters):
+        for ch in chapters:
             scm = by_chapter[ch.id]
-            if (idx == 0 or prev_passed) and not scm.is_unlocked:
+            if not scm.is_unlocked:
                 scm.is_unlocked = True
                 if scm.first_unlocked_at is None:
                     scm.first_unlocked_at = now
-            prev_passed = bool(scm.is_passed)
             ordered_rows.append(scm)
         db.flush()
     return ordered_rows
@@ -143,10 +138,94 @@ def ensure_all_student_progressions(db: Session, student_id: uuid.UUID) -> Dict[
             )
         ).all()
     )
+    if not subj_ids:
+        return {}
+
+    chapters = list(
+        db.scalars(
+            select(Chapter)
+            .where(
+                Chapter.subject_id.in_(subj_ids),
+                Chapter.is_published.is_(True),
+                Chapter.is_active.is_(True),
+            )
+            .order_by(Chapter.subject_id.asc(), Chapter.chapter_number.asc())
+        ).all()
+    )
+    if not chapters:
+        return {}
+
+    chapters_by_subj: Dict[uuid.UUID, List[Chapter]] = {sid: [] for sid in subj_ids}
+    for ch in chapters:
+        chapters_by_subj.setdefault(ch.subject_id, []).append(ch)
+
+    existing_rows = list(
+        db.scalars(
+            select(StudentChapterMastery).where(
+                StudentChapterMastery.student_id == student_id,
+                StudentChapterMastery.subject_id.in_(subj_ids),
+            )
+        ).all()
+    )
+    by_chapter = {row.chapter_id: row for row in existing_rows}
+
+    now = _utcnow()
+    new_objs: List[StudentChapterMastery] = []
+    dirty = False
     mastery_map: Dict[uuid.UUID, StudentChapterMastery] = {}
+
     for sid in subj_ids:
-        for row in ensure_student_subject_progression(db, student_id, sid):
-            mastery_map[row.chapter_id] = row
+        for ch in chapters_by_subj.get(sid, []):
+            scm = by_chapter.get(ch.id)
+            if scm is None:
+                scm = StudentChapterMastery(
+                    student_id=student_id,
+                    subject_id=sid,
+                    chapter_id=ch.id,
+                    best_mastery_pct=0.0,
+                    total_attempts=0,
+                    is_passed=False,
+                    is_unlocked=True,
+                    first_unlocked_at=now,
+                )
+                db.add(scm)
+                new_objs.append(scm)
+                by_chapter[ch.id] = scm
+                dirty = True
+            else:
+                if not scm.is_unlocked:
+                    scm.is_unlocked = True
+                    dirty = True
+                if scm.first_unlocked_at is None:
+                    scm.first_unlocked_at = now
+                    dirty = True
+            mastery_map[ch.id] = scm
+
+    if new_objs or dirty:
+        try:
+            with db.begin_nested():
+                db.flush()
+        except IntegrityError:
+            existing_rows = list(
+                db.scalars(
+                    select(StudentChapterMastery).where(
+                        StudentChapterMastery.student_id == student_id,
+                        StudentChapterMastery.subject_id.in_(subj_ids),
+                    )
+                ).all()
+            )
+            by_chapter = {row.chapter_id: row for row in existing_rows}
+            mastery_map = {}
+            for sid in subj_ids:
+                for ch in chapters_by_subj.get(sid, []):
+                    scm = by_chapter[ch.id]
+                    if not scm.is_unlocked:
+                        scm.is_unlocked = True
+                        if scm.first_unlocked_at is None:
+                            scm.first_unlocked_at = now
+                    mastery_map[ch.id] = scm
+            db.flush()
+
     return mastery_map
 
 
@@ -156,20 +235,19 @@ def require_chapter_unlocked(
     chapter_id: uuid.UUID,
     passing_threshold_pct: float = DEFAULT_PASSING_THRESHOLD_PCT,
 ) -> StudentChapterMastery:
+    """Ensure the published chapter's mastery row exists (sequential lock removed).
+
+    Note: Callers enforce enrollment, active-subject, and published-chapter RBAC.
+    """
+    _ = passing_threshold_pct
     chapter = db.get(Chapter, chapter_id)
     if chapter is None or not chapter.is_active or not chapter.is_published:
         raise HTTPException(status_code=404, detail="Chapter is not published.")
 
     rows = ensure_student_subject_progression(db, student_id, chapter.subject_id)
     scm = next((r for r in rows if r.chapter_id == chapter_id), None)
-    if scm is None or not scm.is_unlocked:
-        raise HTTPException(
-            status_code=403,
-            detail=(
-                f"Chapter {chapter.chapter_number}: {chapter.title} is locked. "
-                f"Pass the previous chapter assessment with at least {int(passing_threshold_pct)}% to unlock it."
-            ),
-        )
+    if scm is None:
+        raise HTTPException(status_code=404, detail="Chapter is not published.")
     return scm
 
 
@@ -217,6 +295,87 @@ def _get_or_create_exposure(
     return sqe
 
 
+def _bulk_load_or_create_exposures(
+    db: Session,
+    student_id: uuid.UUID,
+    items: List[Tuple[uuid.UUID, Optional[uuid.UUID], Optional[uuid.UUID]]],
+) -> Dict[uuid.UUID, StudentQuestionExposure]:
+    """
+    Batch-load existing StudentQuestionExposure rows and bulk-insert missing ones
+    in 1 SELECT + 1 INSERT (with savepoint fallback only on concurrent IntegrityError).
+    """
+    if not items:
+        return {}
+    meta_by_qid: Dict[uuid.UUID, Tuple[Optional[uuid.UUID], Optional[uuid.UUID]]] = {}
+    for q_id, ch_id, con_id in items:
+        prev = meta_by_qid.get(q_id)
+        if prev is None:
+            meta_by_qid[q_id] = (ch_id, con_id)
+        else:
+            meta_by_qid[q_id] = (prev[0] or ch_id, prev[1] or con_id)
+
+    q_ids = list(meta_by_qid.keys())
+    existing_map: Dict[uuid.UUID, StudentQuestionExposure] = {
+        sqe.question_id: sqe
+        for sqe in db.scalars(
+            select(StudentQuestionExposure).where(
+                StudentQuestionExposure.student_id == student_id,
+                StudentQuestionExposure.question_id.in_(q_ids),
+            )
+        ).all()
+    }
+
+    missing_objs: List[StudentQuestionExposure] = []
+    for q_id, (ch_id, con_id) in meta_by_qid.items():
+        sqe = existing_map.get(q_id)
+        if sqe is None:
+            sqe = StudentQuestionExposure(
+                student_id=student_id,
+                question_id=q_id,
+                chapter_id=ch_id,
+                concept_id=con_id,
+                exposure_count=0,
+                total_correct_attempts=0,
+                total_incorrect_attempts=0,
+            )
+            missing_objs.append(sqe)
+            existing_map[q_id] = sqe
+        else:
+            if sqe.chapter_id is None and ch_id is not None:
+                sqe.chapter_id = ch_id
+            if sqe.concept_id is None and con_id is not None:
+                sqe.concept_id = con_id
+
+    if missing_objs:
+        try:
+            with db.begin_nested():
+                db.add_all(missing_objs)
+                db.flush()
+        except IntegrityError:
+            # Rare concurrent race: re-load all rows safely.
+            existing_map = {
+                sqe.question_id: sqe
+                for sqe in db.scalars(
+                    select(StudentQuestionExposure).where(
+                        StudentQuestionExposure.student_id == student_id,
+                        StudentQuestionExposure.question_id.in_(q_ids),
+                    )
+                ).all()
+            }
+            for q_id, (ch_id, con_id) in meta_by_qid.items():
+                sqe = existing_map.get(q_id)
+                if sqe is None:
+                    sqe = _get_or_create_exposure(db, student_id, q_id, ch_id, con_id)
+                    existing_map[q_id] = sqe
+                else:
+                    if sqe.chapter_id is None and ch_id is not None:
+                        sqe.chapter_id = ch_id
+                    if sqe.concept_id is None and con_id is not None:
+                        sqe.concept_id = con_id
+
+    return existing_map
+
+
 def record_attempt_question_exposures(
     db: Session,
     attempt_id: uuid.UUID,
@@ -240,10 +399,15 @@ def record_attempt_question_exposures(
     if not rows:
         return 0
 
+    sqe_map = _bulk_load_or_create_exposures(
+        db,
+        student_id,
+        [(q.id, ch_id, q.concept_id) for _, q, ch_id in rows],
+    )
     now = _utcnow()
     recorded = 0
-    for taq, q, ch_id in rows:
-        sqe = _get_or_create_exposure(db, student_id, q.id, ch_id, q.concept_id)
+    for taq, q, _ch_id in rows:
+        sqe = sqe_map[q.id]
         sqe.exposure_count = int(sqe.exposure_count) + 1
         sqe.last_exposed_at = now
         sqe.last_exposure_context = context
@@ -267,9 +431,16 @@ def record_answer_outcomes_exposure(
     Update exposure answer correctness outcomes without duplicating exposure_count
     for the same attempt event.
     """
+    if not outcomes:
+        return
+    sqe_map = _bulk_load_or_create_exposures(
+        db,
+        student_id,
+        [(q.id, ch_id, q.concept_id) for q, ch_id, _ in outcomes],
+    )
     now = _utcnow()
-    for q, ch_id, is_corr in outcomes:
-        sqe = _get_or_create_exposure(db, student_id, q.id, ch_id, q.concept_id)
+    for q, _ch_id, is_corr in outcomes:
+        sqe = sqe_map[q.id]
         if increment_exposure and sqe.last_attempt_id != attempt_id:
             sqe.exposure_count = int(sqe.exposure_count) + 1
             sqe.last_exposed_at = now

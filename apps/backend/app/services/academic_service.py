@@ -3,12 +3,16 @@ from datetime import date, datetime, timezone
 from typing import List, Optional
 
 from fastapi import HTTPException, status
-from sqlalchemy import distinct, func, select
+from sqlalchemy import delete, distinct, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
-from app.services.auth_provisioning import provision_supabase_auth_user
+from app.services.auth_provisioning import (
+    delete_supabase_auth_user,
+    provision_supabase_auth_user,
+    update_supabase_auth_user,
+)
 from app.services.chapter_mastery_service import (
     DEFAULT_PASSING_THRESHOLD_PCT,
     ensure_all_student_progressions,
@@ -16,21 +20,37 @@ from app.services.chapter_mastery_service import (
     require_chapter_unlocked,
 )
 from app.models import (
+    AIDoubtMessage,
+    AIDoubtSession,
+    Assignment,
+    Attendance,
     Chapter,
     Concept,
+    ConceptPerformance,
     ConceptTeachingProgress,
     LearningMaterial,
+    Notification,
     ParentProfile,
+    RevisionSchedule,
     SchoolClass,
+    StudentAnswer,
     StudentChapterMastery,
     StudentParentMapping,
     StudentProfile,
+    StudentQuestionExposure,
     StudentSubjectMapping,
     Subject,
+    TeacherFeedback,
+    TeacherIntervention,
     TeacherProfile,
     TeacherStudentMapping,
+    Test,
     TestAttempt,
+    TestAttemptQuestion,
+    TopicDoubt,
+    TopicDoubtMessage,
     User,
+    WeeklyReport,
 )
 from app.schemas.academic import (
     ChapterCreate,
@@ -61,11 +81,12 @@ from app.schemas.academic import (
     TeacherOut,
     TeacherStudentAllocationCreate,
     TeacherStudentAllocationOut,
+    TeacherUpdate,
     TeachingStatusOut,
     TeachingStatusUpdate,
     format_board_display,
 )
-from app.services.storage_service import create_signed_material_url
+from app.services.storage_service import create_signed_material_url, validate_chapter_storage_path
 
 
 def _get_or_404(db: Session, model, entity_id: uuid.UUID, label: str):
@@ -279,14 +300,15 @@ def list_students(db: Session) -> List[StudentOut]:
                 )
             ).all()
         )
-        parent_names = list(
-            db.scalars(
-                select(User.full_name)
-                .join(ParentProfile, ParentProfile.user_id == User.id)
-                .join(StudentParentMapping, StudentParentMapping.parent_id == ParentProfile.id)
-                .where(StudentParentMapping.student_id == sp.id)
-            ).all()
-        )
+        parent_rows = db.execute(
+            select(User.full_name, User.phone)
+            .join(ParentProfile, ParentProfile.user_id == User.id)
+            .join(StudentParentMapping, StudentParentMapping.parent_id == ParentProfile.id)
+            .where(StudentParentMapping.student_id == sp.id)
+            .order_by(StudentParentMapping.is_primary.desc())
+        ).all()
+        parent_names = [row[0] for row in parent_rows]
+        parent_phones = [row[1] for row in parent_rows if row[1]]
         results.append(
             StudentOut(
                 student_id=sp.id,
@@ -306,6 +328,7 @@ def list_students(db: Session) -> List[StudentOut]:
                 is_active=u.is_active,
                 subject_ids=subject_ids,
                 parent_names=parent_names,
+                parent_phones=parent_phones,
             )
         )
     return results
@@ -325,6 +348,7 @@ def create_student(
         role="student",
         settings=active_settings,
         explicit_auth_user_id=payload.auth_user_id,
+        password=payload.password,
     )
     user = User(
         id=student_user_id,
@@ -367,6 +391,7 @@ def create_student(
         ensure_student_subject_progression(db, student.id, subj.id)
 
     parent_names: List[str] = []
+    parent_phones: List[str] = []
     if payload.parent:
         parent_user = db.scalar(select(User).where(User.email == payload.parent.email.lower()))
         if parent_user is None:
@@ -375,6 +400,7 @@ def create_student(
                 full_name=payload.parent.full_name,
                 role="parent",
                 settings=active_settings,
+                password=payload.parent.password,
             )
             parent_user = User(
                 id=parent_user_id,
@@ -388,6 +414,8 @@ def create_student(
             db.flush()
         elif parent_user.role != "parent":
             raise HTTPException(status_code=400, detail="Provided parent email belongs to a non-parent user.")
+        elif payload.parent.phone:
+            parent_user.phone = payload.parent.phone
 
         parent_profile = db.scalar(select(ParentProfile).where(ParentProfile.user_id == parent_user.id))
         if parent_profile is None:
@@ -404,6 +432,8 @@ def create_student(
             )
         )
         parent_names.append(parent_user.full_name)
+        if parent_user.phone:
+            parent_phones.append(parent_user.phone)
 
     db.commit()
     return StudentOut(
@@ -424,12 +454,36 @@ def create_student(
         is_active=user.is_active,
         subject_ids=payload.subject_ids,
         parent_names=parent_names,
+        parent_phones=parent_phones,
     )
 
 
-def update_student_status(db: Session, student_id: uuid.UUID, payload: StudentStatusUpdate) -> StudentOut:
+def update_student_status(
+    db: Session,
+    student_id: uuid.UUID,
+    payload: StudentStatusUpdate,
+    settings: Optional[Settings] = None,
+) -> StudentOut:
     student = _get_or_404(db, StudentProfile, student_id, "Student")
     user = _get_or_404(db, User, student.user_id, "User")
+    active_settings = settings or get_settings()
+
+    cleaned_name = payload.full_name.strip() if payload.full_name is not None else None
+    if cleaned_name is not None and len(cleaned_name) < 2:
+        raise HTTPException(status_code=400, detail="Full name must be at least 2 characters.")
+    if payload.password is not None and not payload.password.strip():
+        raise HTTPException(status_code=400, detail="Password cannot be blank whitespace.")
+
+    if cleaned_name is not None or payload.password is not None:
+        update_supabase_auth_user(
+            auth_user_id=user.id,
+            settings=active_settings,
+            full_name=cleaned_name,
+            password=payload.password,
+        )
+
+    if cleaned_name is not None:
+        user.full_name = cleaned_name
     if payload.is_active is not None:
         user.is_active = payload.is_active
     if payload.class_id is not None:
@@ -440,9 +494,85 @@ def update_student_status(db: Session, student_id: uuid.UUID, payload: StudentSt
     if payload.education_board is not None:
         student.education_board = payload.education_board
         student.other_board_name = payload.other_board_name
+    if payload.parent_phone is not None:
+        parent_user = db.scalar(
+            select(User)
+            .join(ParentProfile, ParentProfile.user_id == User.id)
+            .join(StudentParentMapping, StudentParentMapping.parent_id == ParentProfile.id)
+            .where(StudentParentMapping.student_id == student.id)
+            .order_by(StudentParentMapping.is_primary.desc())
+        )
+        if parent_user is None:
+            raise HTTPException(
+                status_code=400,
+                detail="No parent account is linked to this student yet.",
+            )
+        parent_user.phone = payload.parent_phone
     db.commit()
 
     return next(s for s in list_students(db) if s.student_id == student_id)
+
+
+def delete_student(
+    db: Session,
+    student_id: uuid.UUID,
+    settings: Optional[Settings] = None,
+) -> None:
+    """Permanently remove a student account and student-owned dependent records."""
+    student = _get_or_404(db, StudentProfile, student_id, "Student")
+    user = _get_or_404(db, User, student.user_id, "User")
+    active_settings = settings or get_settings()
+
+    # Delete Auth user first only after we know records exist; if DB fails we raise before commit
+    attempt_ids = list(
+        db.scalars(select(TestAttempt.id).where(TestAttempt.student_id == student.id)).all()
+    )
+    doubt_ids = list(
+        db.scalars(select(TopicDoubt.id).where(TopicDoubt.student_id == student.id)).all()
+    )
+    ai_session_ids = list(
+        db.scalars(select(AIDoubtSession.id).where(AIDoubtSession.student_id == student.id)).all()
+    )
+
+    if attempt_ids:
+        db.execute(delete(StudentAnswer).where(StudentAnswer.attempt_id.in_(attempt_ids)))
+        db.execute(delete(TestAttemptQuestion).where(TestAttemptQuestion.attempt_id.in_(attempt_ids)))
+    db.execute(delete(TestAttempt).where(TestAttempt.student_id == student.id))
+
+    if doubt_ids:
+        db.execute(delete(TopicDoubtMessage).where(TopicDoubtMessage.doubt_id.in_(doubt_ids)))
+    db.execute(delete(TopicDoubtMessage).where(TopicDoubtMessage.sender_user_id == user.id))
+    db.execute(delete(TopicDoubt).where(TopicDoubt.student_id == student.id))
+
+    if ai_session_ids:
+        db.execute(delete(AIDoubtMessage).where(AIDoubtMessage.session_id.in_(ai_session_ids)))
+    db.execute(delete(AIDoubtSession).where(AIDoubtSession.student_id == student.id))
+
+    db.execute(delete(StudentChapterMastery).where(StudentChapterMastery.student_id == student.id))
+    db.execute(delete(StudentQuestionExposure).where(StudentQuestionExposure.student_id == student.id))
+    db.execute(delete(ConceptPerformance).where(ConceptPerformance.student_id == student.id))
+    db.execute(delete(RevisionSchedule).where(RevisionSchedule.student_id == student.id))
+    db.execute(delete(Attendance).where(Attendance.student_id == student.id))
+    db.execute(delete(TeacherFeedback).where(TeacherFeedback.student_id == student.id))
+    db.execute(delete(TeacherIntervention).where(TeacherIntervention.student_id == student.id))
+    db.execute(delete(WeeklyReport).where(WeeklyReport.student_id == student.id))
+    db.execute(delete(Assignment).where(Assignment.student_id == student.id))
+    db.execute(delete(StudentSubjectMapping).where(StudentSubjectMapping.student_id == student.id))
+    db.execute(delete(TeacherStudentMapping).where(TeacherStudentMapping.student_id == student.id))
+    db.execute(delete(StudentParentMapping).where(StudentParentMapping.student_id == student.id))
+    db.execute(delete(Notification).where(Notification.recipient_user_id == user.id))
+    db.execute(
+        update(TopicDoubt)
+        .where(TopicDoubt.resolved_by_user_id == user.id)
+        .values(resolved_by_user_id=None)
+    )
+
+    user_id_to_delete = user.id
+    db.delete(student)
+    db.delete(user)
+    db.commit()
+
+    delete_supabase_auth_user(user_id_to_delete, active_settings)
 
 
 def list_teachers(db: Session) -> List[TeacherOut]:
@@ -489,6 +619,7 @@ def create_teacher(
         role="teacher",
         settings=active_settings,
         explicit_auth_user_id=payload.auth_user_id,
+        password=payload.password,
     )
     user = User(
         id=teacher_user_id,
@@ -524,6 +655,119 @@ def create_teacher(
         is_active=user.is_active,
         assigned_student_count=0,
     )
+
+
+def update_teacher(
+    db: Session,
+    teacher_id: uuid.UUID,
+    payload: TeacherUpdate,
+    settings: Optional[Settings] = None,
+) -> TeacherOut:
+    tp = _get_or_404(db, TeacherProfile, teacher_id, "Teacher")
+    user = _get_or_404(db, User, tp.user_id, "User")
+    active_settings = settings or get_settings()
+
+    cleaned_name = payload.full_name.strip() if payload.full_name is not None else None
+    if cleaned_name is not None and len(cleaned_name) < 2:
+        raise HTTPException(status_code=400, detail="Full name must be at least 2 characters.")
+    if payload.password is not None and not payload.password.strip():
+        raise HTTPException(status_code=400, detail="Password cannot be blank whitespace.")
+
+    if cleaned_name is not None or payload.password is not None:
+        update_supabase_auth_user(
+            auth_user_id=user.id,
+            settings=active_settings,
+            full_name=cleaned_name,
+            password=payload.password,
+        )
+
+    if cleaned_name is not None:
+        user.full_name = cleaned_name
+    if payload.phone is not None:
+        user.phone = payload.phone
+    if payload.is_active is not None:
+        user.is_active = payload.is_active
+    if payload.employee_code is not None:
+        tp.employee_code = payload.employee_code
+    if payload.qualification is not None:
+        tp.qualification = payload.qualification
+    if payload.subject_expertise is not None:
+        tp.subject_expertise = payload.subject_expertise
+
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Employee code already exists.") from exc
+
+    return next(t for t in list_teachers(db) if t.teacher_id == teacher_id)
+
+
+def delete_teacher(
+    db: Session,
+    teacher_id: uuid.UUID,
+    admin_user_id: uuid.UUID,
+    settings: Optional[Settings] = None,
+) -> None:
+    """Permanently remove a teacher account. Refuses if the teacher still owns published/historical tests."""
+    tp = _get_or_404(db, TeacherProfile, teacher_id, "Teacher")
+    user = _get_or_404(db, User, tp.user_id, "User")
+    active_settings = settings or get_settings()
+
+    owned_tests = db.scalar(select(func.count(Test.id)).where(Test.teacher_id == tp.id)) or 0
+    if owned_tests > 0:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Cannot delete teacher while {owned_tests} question paper set(s) are linked to this account. "
+                "Deactivate the teacher instead to preserve historical student test records."
+            ),
+        )
+
+    # Reassign uploaded learning materials to acting admin so curriculum stays intact
+    db.execute(
+        update(LearningMaterial)
+        .where(LearningMaterial.uploaded_by == user.id)
+        .values(uploaded_by=admin_user_id)
+    )
+    # Detach nullable teacher references on doubts & interventions
+    db.execute(
+        update(TopicDoubt)
+        .where(TopicDoubt.answered_by_teacher_id == tp.id)
+        .values(answered_by_teacher_id=None)
+    )
+    db.execute(
+        update(TopicDoubt)
+        .where(TopicDoubt.assigned_teacher_id == tp.id)
+        .values(assigned_teacher_id=None)
+    )
+    db.execute(
+        update(TopicDoubt)
+        .where(TopicDoubt.resolved_by_user_id == user.id)
+        .values(resolved_by_user_id=None)
+    )
+    db.execute(
+        update(TeacherIntervention)
+        .where(TeacherIntervention.reviewed_by == tp.id)
+        .values(reviewed_by=None)
+    )
+
+    # Remove teacher-scoped links & authored messages/rows
+    db.execute(delete(TopicDoubtMessage).where(TopicDoubtMessage.sender_user_id == user.id))
+    db.execute(delete(TeacherStudentMapping).where(TeacherStudentMapping.teacher_id == tp.id))
+    db.execute(delete(ConceptTeachingProgress).where(ConceptTeachingProgress.teacher_id == tp.id))
+    db.execute(delete(TeacherFeedback).where(TeacherFeedback.teacher_id == tp.id))
+    db.execute(delete(TeacherIntervention).where(TeacherIntervention.teacher_id == tp.id))
+    db.execute(delete(Attendance).where(Attendance.teacher_id == tp.id))
+    db.execute(delete(Assignment).where(Assignment.teacher_id == tp.id))
+    db.execute(delete(Notification).where(Notification.recipient_user_id == user.id))
+
+    user_id_to_delete = user.id
+    db.delete(tp)
+    db.delete(user)
+    db.commit()
+
+    delete_supabase_auth_user(user_id_to_delete, active_settings)
 
 
 def list_teacher_student_allocations(db: Session) -> List[TeacherStudentAllocationOut]:
@@ -691,6 +935,21 @@ def get_teacher_assigned_students(db: Session, user: User) -> List[TeacherAssign
         .order_by(User.full_name.asc())
     ).all()
 
+    student_ids = list({sp.id for _, sp, _, _, _ in rows})
+    parent_by_student: dict[uuid.UUID, tuple[str, Optional[str]]] = {}
+    if student_ids:
+        p_rows = db.execute(
+            select(StudentParentMapping.student_id, User.full_name, User.phone, StudentParentMapping.is_primary)
+            .join(ParentProfile, ParentProfile.id == StudentParentMapping.parent_id)
+            .join(User, User.id == ParentProfile.user_id)
+            .where(StudentParentMapping.student_id.in_(student_ids))
+            .order_by(StudentParentMapping.is_primary.desc())
+        ).all()
+        for sid, p_name, p_phone, _ in p_rows:
+            existing = parent_by_student.get(sid)
+            if existing is None or (not existing[1] and p_phone):
+                parent_by_student[sid] = (p_name, p_phone)
+
     return [
         TeacherAssignedStudentOut(
             student_id=sp.id,
@@ -704,6 +963,8 @@ def get_teacher_assigned_students(db: Session, user: User) -> List[TeacherAssign
             batch_name=sp.batch_name,
             subject_id=tsm.subject_id,
             subject_name=subj_name,
+            parent_name=parent_by_student.get(sp.id, (None, None))[0],
+            parent_phone=parent_by_student.get(sp.id, (None, None))[1],
         )
         for tsm, sp, u, c_name, subj_name in rows
     ]
@@ -830,6 +1091,8 @@ def set_teacher_concept_status(
 def create_material_teacher(db: Session, user: User, payload: LearningMaterialCreate) -> LearningMaterial:
     tp = _require_teacher_profile(db, user)
     chapter = _get_or_404(db, Chapter, payload.chapter_id, "Chapter")
+    if not chapter.is_active:
+        raise HTTPException(status_code=404, detail="Cannot upload learning materials to an inactive chapter.")
     if chapter.subject_id not in _teacher_assigned_subject_ids(db, tp.id):
         raise HTTPException(status_code=403, detail="Cannot upload learning materials for an unassigned subject.")
     if payload.concept_id:
@@ -837,7 +1100,9 @@ def create_material_teacher(db: Session, user: User, payload: LearningMaterialCr
         if concept.chapter_id != chapter.id:
             raise HTTPException(status_code=400, detail="Concept does not belong to the selected chapter.")
 
-    obj = LearningMaterial(**payload.model_dump(), uploaded_by=user.id)
+    data = payload.model_dump()
+    data["storage_path"] = validate_chapter_storage_path(chapter.id, data.get("storage_path"))
+    obj = LearningMaterial(**data, uploaded_by=user.id)
     db.add(obj)
     db.commit()
     db.refresh(obj)
@@ -852,7 +1117,10 @@ def update_material_teacher(
     chapter = _get_or_404(db, Chapter, obj.chapter_id, "Chapter")
     if chapter.subject_id not in _teacher_assigned_subject_ids(db, tp.id) or obj.uploaded_by != user.id:
         raise HTTPException(status_code=403, detail="You can only modify your own materials in assigned subjects.")
-    for k, v in payload.model_dump(exclude_unset=True).items():
+    updates = payload.model_dump(exclude_unset=True)
+    if "storage_path" in updates:
+        updates["storage_path"] = validate_chapter_storage_path(obj.chapter_id, updates["storage_path"])
+    for k, v in updates.items():
         setattr(obj, k, v)
     db.commit()
     db.refresh(obj)
@@ -880,7 +1148,7 @@ def _build_student_chapter_summary(
         unit_marks=ch.unit_marks,
         is_published=ch.is_published,
         is_active=ch.is_active,
-        is_unlocked=bool(scm.is_unlocked) if scm else False,
+        is_unlocked=bool(scm.is_unlocked) if scm else True,
         is_passed=bool(scm.is_passed) if scm else False,
         best_mastery_pct=float(scm.best_mastery_pct) if scm else 0.0,
         latest_mastery_pct=(
@@ -922,7 +1190,6 @@ def get_student_academic_bundle(db: Session, user: User) -> StudentAcademicBundl
     )
     active_subject_ids = [s.id for s in subjects]
     mastery_map = ensure_all_student_progressions(db, student.id)
-    db.commit()
 
     chapters = (
         list(
@@ -953,7 +1220,9 @@ def get_student_academic_bundle(db: Session, user: User) -> StudentAcademicBundl
         _build_student_chapter_summary(ch, mastery_map.get(ch.id), attempt_status_map)
         for ch in chapters
     ]
-    return StudentAcademicBundleOut(subjects=subjects, chapters=chapter_summaries)
+    bundle = StudentAcademicBundleOut(subjects=subjects, chapters=chapter_summaries)
+    db.commit()
+    return bundle
 
 
 def get_student_chapter_mastery_list(db: Session, user: User) -> List[StudentChapterProgressSummaryOut]:
@@ -1124,6 +1393,8 @@ def get_student_material_access(
 def verify_teacher_can_access_chapter(db: Session, user: User, chapter_id: uuid.UUID) -> Chapter:
     tp = _require_teacher_profile(db, user)
     chapter = _get_or_404(db, Chapter, chapter_id, "Chapter")
+    if not chapter.is_active:
+        raise HTTPException(status_code=404, detail="Cannot access or upload materials for an inactive chapter.")
     if chapter.subject_id not in _teacher_assigned_subject_ids(db, tp.id):
         raise HTTPException(status_code=403, detail="Cannot upload learning materials for an unassigned subject.")
     return chapter

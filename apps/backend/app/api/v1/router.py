@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.api.v1.admin_academic import router as admin_academic_router
 from app.api.v1.admin_assessment import router as admin_assessment_router
+from app.api.v1.admin_settings import router as admin_settings_router
 from app.api.v1.ai_doubt import router as ai_doubt_router
 from app.api.v1.analytics import router as analytics_router
 from app.api.v1.engagement import router as engagement_router
@@ -96,6 +97,7 @@ def read_parent_overview(
 
 api_router.include_router(admin_academic_router)
 api_router.include_router(admin_assessment_router)
+api_router.include_router(admin_settings_router)
 api_router.include_router(teacher_academic_router)
 api_router.include_router(teacher_assessment_router)
 api_router.include_router(student_academic_router)

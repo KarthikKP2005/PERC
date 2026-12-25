@@ -4,15 +4,34 @@ import {
   fetchAdminAnalyticsOverview,
   fetchAdminDoubtDetail,
   fetchAdminDoubts,
+  fetchAdminStudentAnalytics,
+  listClasses,
+  listStudents,
   type AdminAIAnalytics,
   type AdminAnalyticsOverview,
+  type AdminStudentAnalytics,
   type DoubtOriginType,
   type DoubtStatus,
+  type SchoolClass,
+  type StudentRecord,
   type TopicDoubtRecord,
 } from '../api/client';
 import { EmptyState, ErrorState, LoadingState } from '../components/StateViews';
 
 export function PerformancePage() {
+  type OverviewSubTab = 'coverage' | 'concepts' | 'doubts' | 'ai';
+  const [perfTab, setPerfTab] = useState<'individual' | 'overview'>('individual');
+  const [overviewSubTab, setOverviewSubTab] = useState<OverviewSubTab>('coverage');
+  const [expandedSubjects, setExpandedSubjects] = useState<Record<string, boolean>>({});
+  const [expandedChapters, setExpandedChapters] = useState<Record<string, boolean>>({});
+  const [classes, setClasses] = useState<SchoolClass[]>([]);
+  const [allStudents, setAllStudents] = useState<StudentRecord[]>([]);
+  const [filterClassId, setFilterClassId] = useState('');
+  const [filterBoard, setFilterBoard] = useState('');
+  const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
+  const [studentDetail, setStudentDetail] = useState<AdminStudentAnalytics | null>(null);
+  const [studentLoading, setStudentLoading] = useState(false);
+
   const [data, setData] = useState<AdminAnalyticsOverview | null>(null);
   const [doubts, setDoubts] = useState<TopicDoubtRecord[]>([]);
   const [selectedDoubt, setSelectedDoubt] = useState<TopicDoubtRecord | null>(null);
@@ -30,14 +49,18 @@ export function PerformancePage() {
     setLoading(true);
     setError(null);
     try {
-      const [overview, doubtRows, aiAnalytics] = await Promise.all([
+      const [overview, doubtRows, aiAnalytics, classList, stuList] = await Promise.all([
         fetchAdminAnalyticsOverview(),
         fetchAdminDoubts(),
         fetchAdminAIAnalytics(),
+        listClasses(),
+        listStudents(),
       ]);
       setData(overview);
       setDoubts(doubtRows);
       setAiStats(aiAnalytics);
+      setClasses(classList);
+      setAllStudents(stuList);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load analytics.');
     } finally {
@@ -73,6 +96,102 @@ export function PerformancePage() {
     });
   }, [doubts, originFilter, statusFilter, studentFilter, teacherFilter, visibilityFilter]);
 
+  const groupedConceptAnalytics = useMemo(() => {
+    const rows = data?.concept_analytics ?? [];
+    const bySubject = new Map<
+      string,
+      {
+        subjectName: string;
+        chapters: Map<
+          string,
+          {
+            chapterTitle: string;
+            concepts: typeof rows;
+          }
+        >;
+        totalConcepts: number;
+        totalStruggling: number;
+        accSum: number;
+        accCount: number;
+      }
+    >();
+
+    for (const row of rows) {
+      const sKey = row.subject_name || 'General';
+      if (!bySubject.has(sKey)) {
+        bySubject.set(sKey, {
+          subjectName: sKey,
+          chapters: new Map(),
+          totalConcepts: 0,
+          totalStruggling: 0,
+          accSum: 0,
+          accCount: 0,
+        });
+      }
+      const sBucket = bySubject.get(sKey)!;
+      sBucket.totalConcepts += 1;
+      sBucket.totalStruggling += row.students_struggling;
+      if (row.avg_accuracy_pct !== null) {
+        sBucket.accSum += row.avg_accuracy_pct;
+        sBucket.accCount += 1;
+      }
+
+      const cKey = row.chapter_title || 'General Chapter';
+      if (!sBucket.chapters.has(cKey)) {
+        sBucket.chapters.set(cKey, { chapterTitle: cKey, concepts: [] });
+      }
+      sBucket.chapters.get(cKey)!.concepts.push(row);
+    }
+
+    return Array.from(bySubject.values())
+      .map((s) => ({
+        subjectName: s.subjectName,
+        totalConcepts: s.totalConcepts,
+        totalStruggling: s.totalStruggling,
+        avgAccuracyPct:
+          s.accCount > 0 ? Math.round((s.accSum / s.accCount) * 10) / 10 : null,
+        chapters: Array.from(s.chapters.values()).map((ch) => {
+          const accRows = ch.concepts.filter((c) => c.avg_accuracy_pct !== null);
+          const chAvg =
+            accRows.length > 0
+              ? Math.round(
+                  (accRows.reduce((sum, c) => sum + (c.avg_accuracy_pct ?? 0), 0) /
+                    accRows.length) *
+                    10,
+                ) / 10
+              : null;
+          const chStruggling = ch.concepts.reduce((sum, c) => sum + c.students_struggling, 0);
+          return {
+            chapterTitle: ch.chapterTitle,
+            avgAccuracyPct: chAvg,
+            totalStruggling: chStruggling,
+            concepts: ch.concepts,
+          };
+        }),
+      }))
+      .sort((a, b) => a.subjectName.localeCompare(b.subjectName));
+  }, [data?.concept_analytics]);
+
+  const filteredStudentsForAnalysis = useMemo(() => {
+    return allStudents.filter((s) => {
+      if (filterClassId && s.class_id !== filterClassId) return false;
+      if (filterBoard && s.education_board !== filterBoard) return false;
+      return true;
+    });
+  }, [allStudents, filterBoard, filterClassId]);
+
+  const handleSelectStudent = async (stuId: string) => {
+    setSelectedStudentId(stuId);
+    setStudentLoading(true);
+    try {
+      setStudentDetail(await fetchAdminStudentAnalytics(stuId));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load student analytics.');
+    } finally {
+      setStudentLoading(false);
+    }
+  };
+
   const handleInspectDoubt = async (doubt: TopicDoubtRecord) => {
     setSelectedDoubt(doubt);
     setThreadLoading(true);
@@ -92,13 +211,288 @@ export function PerformancePage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-xl font-bold text-slate-900">Performance Analytics</h2>
-        <p className="text-sm text-slate-500">
-          Concept-level accuracy, struggle indicators, and students requiring academic attention.
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold text-slate-900">Performance Analytics</h2>
+          <p className="text-sm text-slate-500">
+            Filter by class & board to inspect individual students or review institution overview.
+          </p>
+        </div>
+        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
+          <button
+            type="button"
+            onClick={() => setPerfTab('individual')}
+            className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+              perfTab === 'individual' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            Individual Student
+          </button>
+          <button
+            type="button"
+            onClick={() => setPerfTab('overview')}
+            className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+              perfTab === 'overview' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            Overview & Monitoring
+          </button>
+        </div>
       </div>
 
+      {perfTab === 'individual' ? (
+        <div className="space-y-5">
+          {/* Step 1: Class & Board filters */}
+          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <h3 className="mb-3 text-sm font-semibold text-slate-900">
+              Filter Students by Class & Board
+            </h3>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">Class</label>
+                <select
+                  value={filterClassId}
+                  onChange={(e) => {
+                    setFilterClassId(e.target.value);
+                    setSelectedStudentId(null);
+                    setStudentDetail(null);
+                  }}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                >
+                  <option value="">All Classes</option>
+                  {classes.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.academic_year})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">Board</label>
+                <select
+                  value={filterBoard}
+                  onChange={(e) => {
+                    setFilterBoard(e.target.value);
+                    setSelectedStudentId(null);
+                    setStudentDetail(null);
+                  }}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                >
+                  <option value="">All Boards</option>
+                  <option value="CBSE">CBSE</option>
+                  <option value="ICSE">ICSE</option>
+                  <option value="STATE_BOARD">State Board</option>
+                  <option value="OTHER">Other</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="mt-4">
+              <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Matching Students ({filteredStudentsForAnalysis.length})
+              </p>
+              {filteredStudentsForAnalysis.length === 0 ? (
+                <EmptyState
+                  title="No students match selected filters"
+                  description="Try choosing a different class or board above."
+                />
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {filteredStudentsForAnalysis.map((st) => {
+                    const active = selectedStudentId === st.student_id;
+                    return (
+                      <button
+                        key={st.student_id}
+                        type="button"
+                        onClick={() => void handleSelectStudent(st.student_id)}
+                        className={`rounded-lg border px-3.5 py-2 text-left text-xs font-semibold transition ${
+                          active
+                            ? 'border-brand-600 bg-brand-600 text-white shadow-sm'
+                            : 'border-slate-200 bg-slate-50 text-slate-800 hover:border-brand-300 hover:bg-brand-50'
+                        }`}
+                      >
+                        <div>{st.full_name}</div>
+                        <div
+                          className={`text-[10px] font-normal ${
+                            active ? 'text-white/80' : 'text-slate-500'
+                          }`}
+                        >
+                          {st.class_name ?? 'Class'} • {st.board_display ?? st.education_board}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </section>
+
+          {studentLoading ? (
+            <LoadingState message="Loading individual student performance..." />
+          ) : studentDetail ? (
+            <div className="space-y-4">
+              <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+                <h3 className="text-base font-bold text-slate-900">
+                  {studentDetail.progress.student_name}
+                </h3>
+                <div className="mt-3 grid gap-3 sm:grid-cols-4">
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                    <p className="text-[11px] font-semibold uppercase text-slate-500">Overall Accuracy</p>
+                    <p className="mt-1 text-xl font-bold text-slate-900">
+                      {studentDetail.progress.overall_accuracy_pct !== null
+                        ? `${studentDetail.progress.overall_accuracy_pct}%`
+                        : '—'}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                    <p className="text-[11px] font-semibold uppercase text-slate-500">Practice Accuracy</p>
+                    <p className="mt-1 text-xl font-bold text-slate-900">
+                      {studentDetail.progress.practice_accuracy_pct !== null
+                        ? `${studentDetail.progress.practice_accuracy_pct}%`
+                        : '—'}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                    <p className="text-[11px] font-semibold uppercase text-slate-500">Attempted Qs</p>
+                    <p className="mt-1 text-xl font-bold text-slate-900">
+                      {studentDetail.progress.total_questions_attempted}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-rose-200 bg-rose-50 p-3">
+                    <p className="text-[11px] font-semibold uppercase text-rose-700">Weak Concepts</p>
+                    <p className="mt-1 text-xl font-bold text-rose-800">
+                      {studentDetail.weak_concepts.weak_concepts.length}
+                    </p>
+                  </div>
+                </div>
+              </section>
+
+              <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+                <h4 className="mb-3 text-sm font-semibold text-slate-900">Subject Performance</h4>
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {studentDetail.progress.subject_performance.map((sp) => (
+                    <div key={sp.subject_id} className="rounded-lg border border-slate-200 p-3.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-sm font-semibold text-slate-900">{sp.subject_name}</span>
+                        <span className="text-xs font-bold text-brand-700">
+                          {sp.accuracy_pct !== null ? `${sp.accuracy_pct}%` : 'No data'}
+                        </span>
+                      </div>
+                      <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                        <div
+                          className="h-full rounded-full bg-brand-600"
+                          style={{ width: `${Math.min(100, sp.accuracy_pct ?? 0)}%` }}
+                        />
+                      </div>
+                      <p className="mt-1.5 text-xs text-slate-500">
+                        Mastered {sp.mastered_concepts}/{sp.total_core_concepts} • {sp.attempted_questions} attempted
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              {studentDetail.weak_concepts.weak_concepts.length > 0 && (
+                <section className="rounded-xl border border-rose-200 bg-white p-5 shadow-sm">
+                  <h4 className="mb-2 text-sm font-semibold text-rose-800">Weak Concepts</h4>
+                  <ul className="divide-y divide-slate-100 text-xs">
+                    {studentDetail.weak_concepts.weak_concepts.map((wc) => (
+                      <li key={wc.concept_id} className="flex items-center justify-between py-2">
+                        <div>
+                          <p className="font-semibold text-slate-900">{wc.concept_title}</p>
+                          <p className="text-slate-500">
+                            {wc.subject_name} • {wc.chapter_title}
+                          </p>
+                        </div>
+                        <span className="rounded-full bg-rose-100 px-2.5 py-0.5 font-semibold text-rose-700">
+                          {wc.recent_accuracy_pct}% ({wc.attempted_count} Qs)
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+
+              {studentDetail.progress.test_history.length > 0 && (
+                <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+                  <h4 className="mb-2 text-sm font-semibold text-slate-900">Recent Test History</h4>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-slate-200 bg-slate-50 uppercase text-slate-500">
+                        <tr>
+                          <th className="px-3 py-2">Assessment</th>
+                          <th className="px-3 py-2">Score</th>
+                          <th className="px-3 py-2">Accuracy</th>
+                          <th className="px-3 py-2">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {studentDetail.progress.test_history.slice(0, 10).map((th) => (
+                          <tr key={th.attempt_id}>
+                            <td className="px-3 py-2 font-semibold text-slate-800">{th.title}</td>
+                            <td className="px-3 py-2">
+                              {th.total_score}/{th.max_score}
+                            </td>
+                            <td className="px-3 py-2">{th.accuracy_pct}%</td>
+                            <td className="px-3 py-2 capitalize">{th.status}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
+            </div>
+          ) : null}
+        </div>
+      ) : (
+        <div className="space-y-5">
+          {/* Organized Overview Sub-Tabs */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-2 shadow-sm">
+            <div className="flex flex-wrap gap-1">
+              {(
+                [
+                  {
+                    key: 'coverage',
+                    label: `Subject & Attention (${data.students_requiring_attention.length})`,
+                  },
+                  {
+                    key: 'concepts',
+                    label: `Concept-Wise Analysis (${data.concept_analytics.length})`,
+                  },
+                  { key: 'doubts', label: `Doubt Monitoring (${doubts.length})` },
+                  { key: 'ai', label: 'AI Usage' },
+                ] as { key: OverviewSubTab; label: string }[]
+              ).map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  onClick={() => setOverviewSubTab(t.key)}
+                  className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+                    overviewSubTab === t.key
+                      ? 'bg-brand-600 text-white shadow-sm'
+                      : 'text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-wrap gap-2 px-2 text-[11px] font-semibold text-slate-600">
+              <span className="rounded-md bg-slate-100 px-2 py-1">
+                {data.subject_analytics?.length ?? 0} Subjects
+              </span>
+              <span className="rounded-md bg-rose-50 px-2 py-1 text-rose-700">
+                {data.students_requiring_attention.length} Flagged
+              </span>
+              <span className="rounded-md bg-indigo-50 px-2 py-1 text-indigo-700">
+                {doubts.filter((d) => d.status === 'open').length} Open Doubts
+              </span>
+            </div>
+          </div>
+
+          {overviewSubTab === 'coverage' && (
+            <div className="space-y-5">
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <h3 className="mb-3 text-sm font-semibold text-slate-900">
           Subject Coverage & Performance ({data.subject_analytics?.length ?? 0})
@@ -172,49 +566,193 @@ export function PerformancePage() {
           </div>
         )}
       </section>
+            </div>
+          )}
 
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h3 className="mb-3 text-sm font-semibold text-slate-900">Concept-Wise Analytics</h3>
-        {data.concept_analytics.length === 0 ? (
+          {overviewSubTab === 'concepts' && (
+      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              Concept-Wise Analysis (Subject → Chapter → Concepts)
+            </h3>
+            <p className="text-xs text-slate-500">
+              Expand a subject, then a chapter, to inspect concept accuracy and struggling counts.
+            </p>
+          </div>
+          {groupedConceptAnalytics.length > 0 && (
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const sMap: Record<string, boolean> = {};
+                  const cMap: Record<string, boolean> = {};
+                  for (const s of groupedConceptAnalytics) {
+                    sMap[s.subjectName] = true;
+                    for (const ch of s.chapters) {
+                      cMap[`${s.subjectName}::${ch.chapterTitle}`] = true;
+                    }
+                  }
+                  setExpandedSubjects(sMap);
+                  setExpandedChapters(cMap);
+                }}
+                className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Expand All
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setExpandedSubjects({});
+                  setExpandedChapters({});
+                }}
+                className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Collapse All
+              </button>
+            </div>
+          )}
+        </div>
+        {groupedConceptAnalytics.length === 0 ? (
           <EmptyState
             title="No concept analytics yet"
             description="Initialize CBSE Class 10 chapters and record student attempts to populate concept metrics."
           />
         ) : (
           <div className="space-y-3">
-            {data.concept_analytics.map((c) => (
-              <div key={c.concept_id} className="rounded-lg border border-slate-200 p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <p className="text-sm font-semibold text-slate-900">{c.concept_title}</p>
-                    <p className="text-xs text-slate-500">
-                      {c.subject_name} • {c.chapter_title}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-3 text-xs">
-                    <span className="text-slate-600">Assessed: {c.students_assessed}</span>
-                    <span className="rounded bg-amber-100 px-2 py-0.5 font-semibold text-amber-800">
-                      Struggling: {c.students_struggling}
-                    </span>
-                    <span className="font-bold text-slate-800">
-                      {c.avg_accuracy_pct !== null ? `${c.avg_accuracy_pct}%` : 'Insufficient data'}
-                    </span>
-                  </div>
+            {groupedConceptAnalytics.map((subj) => {
+              const sOpen = expandedSubjects[subj.subjectName] ?? true;
+              return (
+                <div
+                  key={subj.subjectName}
+                  className="overflow-hidden rounded-xl border border-slate-200 bg-white"
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedSubjects((prev) => ({
+                        ...prev,
+                        [subj.subjectName]: !sOpen,
+                      }))
+                    }
+                    className="flex w-full flex-wrap items-center justify-between gap-2 bg-slate-900 px-4 py-3 text-left text-white transition hover:bg-slate-800"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <span className="text-xs font-mono text-slate-300">{sOpen ? '▼' : '▶'}</span>
+                      <span className="text-sm font-bold">{subj.subjectName}</span>
+                      <span className="rounded-full bg-white/15 px-2 py-0.5 text-[11px] font-medium">
+                        {subj.chapters.length} chapter(s) • {subj.totalConcepts} concept(s)
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="rounded bg-amber-400/20 px-2 py-0.5 font-semibold text-amber-200">
+                        Struggling: {subj.totalStruggling}
+                      </span>
+                      <span className="rounded bg-white/15 px-2 py-0.5 font-bold">
+                        {subj.avgAccuracyPct !== null ? `${subj.avgAccuracyPct}% avg` : 'No data'}
+                      </span>
+                    </div>
+                  </button>
+
+                  {sOpen && (
+                    <div className="divide-y divide-slate-200 bg-slate-50/60 p-3 space-y-2.5">
+                      {subj.chapters.map((ch) => {
+                        const chKey = `${subj.subjectName}::${ch.chapterTitle}`;
+                        const chOpen = expandedChapters[chKey] ?? true;
+                        return (
+                          <div
+                            key={chKey}
+                            className="overflow-hidden rounded-lg border border-slate-200 bg-white"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedChapters((prev) => ({
+                                  ...prev,
+                                  [chKey]: !chOpen,
+                                }))
+                              }
+                              className="flex w-full flex-wrap items-center justify-between gap-2 bg-slate-100 px-3.5 py-2.5 text-left transition hover:bg-slate-200/70"
+                            >
+                              <div className="flex items-center gap-2">
+                                <span className="text-[11px] font-mono text-slate-500">
+                                  {chOpen ? '▼' : '▶'}
+                                </span>
+                                <span className="text-xs font-bold text-slate-900">
+                                  {ch.chapterTitle}
+                                </span>
+                                <span className="text-[11px] text-slate-500">
+                                  ({ch.concepts.length} concept{ch.concepts.length === 1 ? '' : 's'})
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2 text-[11px]">
+                                <span className="rounded bg-amber-100 px-2 py-0.5 font-semibold text-amber-800">
+                                  Struggling: {ch.totalStruggling}
+                                </span>
+                                <span className="font-bold text-slate-800">
+                                  {ch.avgAccuracyPct !== null
+                                    ? `${ch.avgAccuracyPct}%`
+                                    : 'No data'}
+                                </span>
+                              </div>
+                            </button>
+
+                            {chOpen && (
+                              <div className="divide-y divide-slate-100 px-3.5 py-1">
+                                {ch.concepts.map((c) => (
+                                  <div key={c.concept_id} className="py-2.5">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <p className="text-xs font-semibold text-slate-900">
+                                        {c.concept_title}
+                                      </p>
+                                      <div className="flex items-center gap-2.5 text-[11px]">
+                                        <span className="text-slate-600">
+                                          Assessed: {c.students_assessed}
+                                        </span>
+                                        <span className="rounded bg-amber-100 px-2 py-0.5 font-semibold text-amber-800">
+                                          Struggling: {c.students_struggling}
+                                        </span>
+                                        <span className="w-20 text-right font-bold text-slate-900">
+                                          {c.avg_accuracy_pct !== null
+                                            ? `${c.avg_accuracy_pct}%`
+                                            : 'Insufficient'}
+                                        </span>
+                                      </div>
+                                    </div>
+                                    {c.avg_accuracy_pct !== null && (
+                                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                                        <div
+                                          className={`h-full rounded-full ${
+                                            c.avg_accuracy_pct < 50
+                                              ? 'bg-rose-500'
+                                              : c.avg_accuracy_pct < 75
+                                              ? 'bg-amber-500'
+                                              : 'bg-emerald-500'
+                                          }`}
+                                          style={{
+                                            width: `${Math.min(100, Math.max(0, c.avg_accuracy_pct))}%`,
+                                          }}
+                                        />
+                                      </div>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-                {c.avg_accuracy_pct !== null && (
-                  <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-100">
-                    <div
-                      className="h-full rounded-full bg-brand-600"
-                      style={{ width: `${Math.min(100, Math.max(0, c.avg_accuracy_pct))}%` }}
-                    />
-                  </div>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>
+          )}
 
+          {overviewSubTab === 'doubts' && (
       <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
@@ -504,7 +1042,9 @@ export function PerformancePage() {
           </div>
         )}
       </section>
+          )}
 
+          {overviewSubTab === 'ai' && (
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
         <div>
           <h3 className="text-sm font-semibold text-slate-900">
@@ -606,6 +1146,9 @@ export function PerformancePage() {
           </>
         )}
       </section>
+          )}
+        </div>
+      )}
     </div>
   );
 }

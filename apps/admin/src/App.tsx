@@ -4,10 +4,10 @@ import { LoadingState } from './components/StateViews';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { DashboardPage } from './pages/DashboardPage';
 import { LoginPage } from './pages/LoginPage';
-import { PlaceholderSectionPage } from './pages/PlaceholderSectionPage';
 import { AcademicManagementPage } from './pages/AcademicManagementPage';
 import { PerformancePage } from './pages/PerformancePage';
 import { ReportsPage } from './pages/ReportsPage';
+import { SettingsPage } from './pages/SettingsPage';
 import { StudentsPage } from './pages/StudentsPage';
 import { TeachersPage } from './pages/TeachersPage';
 
@@ -35,16 +35,7 @@ function ProtectedRoutes() {
         <Route path="/academic" element={<AcademicManagementPage />} />
         <Route path="/performance" element={<PerformancePage />} />
         <Route path="/reports" element={<ReportsPage />} />
-        <Route
-          path="/settings"
-          element={
-            <PlaceholderSectionPage
-              title="Platform Settings"
-              scheduledDay="Day 5"
-              description="Configure mastery thresholds, minimum attempt rules, and notification channels."
-            />
-          }
-        />
+        <Route path="/settings" element={<SettingsPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

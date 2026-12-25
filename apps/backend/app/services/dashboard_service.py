@@ -112,36 +112,45 @@ def get_admin_overview(db: Session) -> AdminOverviewOut:
         .where(Subject.is_active.is_(True))
         .order_by(Subject.name.asc())
     ).all()
-    subject_summaries: List[AdminSubjectSummaryOut] = []
-    for subj, cls_name in subject_rows:
-        ch_count = (
-            db.scalar(
-                select(func.count(Chapter.id)).where(
-                    Chapter.subject_id == subj.id,
+    subject_ids = [subj.id for subj, _ in subject_rows]
+    chapter_counts_by_subject = {}
+    enrolled_counts_by_subject = {}
+    if subject_ids:
+        chapter_counts_by_subject = dict(
+            db.execute(
+                select(Chapter.subject_id, func.count(Chapter.id))
+                .where(
+                    Chapter.subject_id.in_(subject_ids),
                     Chapter.is_active.is_(True),
                 )
-            )
-            or 0
+                .group_by(Chapter.subject_id)
+            ).all()
         )
-        enrolled_count = (
-            db.scalar(
-                select(func.count(distinct(StudentSubjectMapping.student_id))).where(
-                    StudentSubjectMapping.subject_id == subj.id,
+        enrolled_counts_by_subject = dict(
+            db.execute(
+                select(
+                    StudentSubjectMapping.subject_id,
+                    func.count(distinct(StudentSubjectMapping.student_id)),
+                )
+                .where(
+                    StudentSubjectMapping.subject_id.in_(subject_ids),
                     StudentSubjectMapping.is_active.is_(True),
                 )
-            )
-            or 0
+                .group_by(StudentSubjectMapping.subject_id)
+            ).all()
         )
-        subject_summaries.append(
-            AdminSubjectSummaryOut(
-                subject_id=subj.id,
-                name=subj.name,
-                code=subj.code,
-                class_name=cls_name,
-                chapters_count=ch_count,
-                enrolled_students_count=enrolled_count,
-            )
+
+    subject_summaries: List[AdminSubjectSummaryOut] = [
+        AdminSubjectSummaryOut(
+            subject_id=subj.id,
+            name=subj.name,
+            code=subj.code,
+            class_name=cls_name,
+            chapters_count=int(chapter_counts_by_subject.get(subj.id, 0)),
+            enrolled_students_count=int(enrolled_counts_by_subject.get(subj.id, 0)),
         )
+        for subj, cls_name in subject_rows
+    ]
 
     return AdminOverviewOut(
         total_students=total_students,

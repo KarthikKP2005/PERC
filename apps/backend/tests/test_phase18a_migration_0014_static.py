@@ -53,8 +53,13 @@ def test_migration_0014_syntax_non_destructive_and_policy_assertions():
     )
     for a, b in dropped_in_0014:
         pname = a or b
-        # Notifications split drops notifications_owner and guards idempotency on its new names
-        if pname in {"notifications_owner_select", "notifications_owner_mark_read", "teaching_progress_read_scoped"}:
+        # Renamed/new policy names dropped for idempotency on re-run
+        if pname in {
+            "notifications_owner_select",
+            "notifications_owner_mark_read",
+            "teaching_progress_read_scoped",
+            "ai_messages_student_read",
+        }:
             continue
         assert pname in prior_policy_names, f"0014 drops policy '{pname}' not found in 0001-0013"
 
@@ -155,11 +160,21 @@ def test_migration_0014_syntax_non_destructive_and_policy_assertions():
     assert storage_insert is not None
     assert "c.is_active = TRUE" in storage_insert.group(1)
 
-    # 4h. Reset 0006 ALTER DEFAULT PRIVILEGES for future tables & least-privilege revokes/grants
+    # 4h. Reset default privileges for future tables (FOR ROLE postgres) & least-privilege revokes/grants (incl. PG17 MAINTAIN)
     assert (
-        "ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE SELECT, INSERT, UPDATE, DELETE ON TABLES FROM authenticated;"
+        "REVOKE INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER, REFERENCES, MAINTAIN ON ALL TABLES IN SCHEMA public FROM PUBLIC, anon;"
         in stripped
     )
+    assert (
+        "REVOKE TRUNCATE, TRIGGER, REFERENCES, MAINTAIN ON ALL TABLES IN SCHEMA public FROM authenticated;"
+        in stripped
+    )
+    assert (
+        "ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public\n    REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER, REFERENCES, MAINTAIN ON TABLES FROM PUBLIC, anon, authenticated;"
+        in stripped
+    )
+    assert "REVOKE INSERT, UPDATE, DELETE ON public.topic_doubt_messages FROM PUBLIC, anon;" in stripped
+    assert "REVOKE UPDATE, DELETE ON public.topic_doubt_messages FROM authenticated;" in stripped
     for tbl in [
         "public.student_chapter_mastery",
         "public.test_attempt_questions",
@@ -172,6 +187,80 @@ def test_migration_0014_syntax_non_destructive_and_policy_assertions():
     ]:
         assert f"REVOKE INSERT, UPDATE, DELETE ON {tbl} FROM PUBLIC, anon, authenticated;" in stripped
         assert f"GRANT SELECT ON {tbl} TO authenticated;" in stripped
+
+    # 4i. Phase 29C F-01: qualified learning_materials.is_published & learning_materials.chapter_id
+    lm_policy = re.search(
+        r"CREATE\s+POLICY\s+learning_materials_read_scoped\s+ON\s+public\.learning_materials(.*?);",
+        stripped,
+        re.IGNORECASE | re.DOTALL,
+    )
+    assert lm_policy is not None
+    assert "learning_materials.is_published = TRUE" in lm_policy.group(1)
+    assert "c.id = learning_materials.chapter_id" in lm_policy.group(1)
+    assert not re.search(r"(?<!\.)\bis_published\s*=\s*TRUE\b", lm_policy.group(1), re.IGNORECASE)
+
+    # 4j. Phase 29C F-02: every CREATE POLICY in 0014 has a matching preceding DROP POLICY IF EXISTS
+    created_policies = list(
+        re.finditer(
+            r'CREATE\s+POLICY\s+(?:"([^"]+)"|([a-zA-Z0-9_]+))\s+ON\s+([a-zA-Z0-9_.]+)',
+            stripped,
+            re.IGNORECASE,
+        )
+    )
+    for m in created_policies:
+        pname = m.group(1) or m.group(2)
+        tbl = m.group(3)
+        preceding = stripped[: m.start()]
+        quoted = f'"{pname}"' if " " in pname else pname
+        assert re.search(
+            rf"DROP\s+POLICY\s+IF\s+EXISTS\s+{re.escape(quoted)}\s+ON\s+{re.escape(tbl)}\s*;",
+            preceding,
+            re.IGNORECASE,
+        ), f"Missing preceding DROP POLICY IF EXISTS for {pname} ON {tbl}"
+
+    # 4k. Phase 29C F-04: storage.objects UPDATE enforces uploaded_by / owner ownership check
+    assert storage_update.group(1).count("lm.uploaded_by = auth.uid()") == 2
+    assert storage_update.group(1).count("storage.objects.owner = auth.uid()") == 2
+
+    # 4l. Phase 29C F-05: notifications policies enforce active user
+    notif_sel = re.search(
+        r"CREATE\s+POLICY\s+notifications_owner_select\s+ON\s+public\.notifications(.*?);",
+        stripped,
+        re.IGNORECASE | re.DOTALL,
+    )
+    notif_upd = re.search(
+        r"CREATE\s+POLICY\s+notifications_owner_mark_read\s+ON\s+public\.notifications(.*?);",
+        stripped,
+        re.IGNORECASE | re.DOTALL,
+    )
+    assert notif_sel is not None and "public.current_app_role() IS NOT NULL" in notif_sel.group(1)
+    assert notif_upd is not None and notif_upd.group(1).count("public.current_app_role() IS NOT NULL") == 2
+
+    # 4m. Phase 29C F-07: doubts_student_insert_own prevents spoofing escalation/read metadata
+    doubt_ins = re.search(
+        r"CREATE\s+POLICY\s+doubts_student_insert_own\s+ON\s+public\.topic_doubts(.*?);",
+        stripped,
+        re.IGNORECASE | re.DOTALL,
+    )
+    assert doubt_ins is not None
+    for clause in [
+        "origin_type = 'direct'",
+        "assigned_teacher_id IS NULL",
+        "escalated_at IS NULL",
+        "student_read_at IS NULL",
+    ]:
+        assert clause in doubt_ins.group(1), f"Missing {clause} in doubts_student_insert_own"
+
+    # 4n. Phase 29C F-08: test_attempts_student_insert validates chapter_id & test_id enrollment
+    att_ins = re.search(
+        r"CREATE\s+POLICY\s+test_attempts_student_insert\s+ON\s+public\.test_attempts(.*?);",
+        stripped,
+        re.IGNORECASE | re.DOTALL,
+    )
+    assert att_ins is not None
+    assert "public.is_student_enrolled_in_subject(ch.subject_id)" in att_ins.group(1)
+    assert "public.is_student_enrolled_in_subject(t.subject_id)" in att_ins.group(1)
+    assert "t.status = 'published'" in att_ins.group(1)
 
 
 def test_frontends_do_not_bypass_fastapi_with_direct_postgrest_or_storage_calls():

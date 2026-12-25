@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+!.env.staging.example
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.db
+*.sqlite*
+tests/
+*.log
+.DS_Store

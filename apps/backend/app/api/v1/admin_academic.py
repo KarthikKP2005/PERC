@@ -34,6 +34,7 @@ from app.schemas.academic import (
     TeacherOut,
     TeacherStudentAllocationCreate,
     TeacherStudentAllocationOut,
+    TeacherUpdate,
 )
 from app.services import academic_service
 from app.services.syllabus_seed_service import (
@@ -201,8 +202,20 @@ def update_student(
     payload: StudentStatusUpdate,
     _: User = admin_guard,
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ):
-    return academic_service.update_student_status(db, student_id, payload)
+    return academic_service.update_student_status(db, student_id, payload, settings=settings)
+
+
+@router.delete("/students/{student_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_student(
+    student_id: uuid.UUID,
+    _: User = admin_guard,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    academic_service.delete_student(db, student_id, settings=settings)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/teachers", response_model=List[TeacherOut])
@@ -218,6 +231,28 @@ def create_teacher(
     settings: Settings = Depends(get_settings),
 ):
     return academic_service.create_teacher(db, payload, settings=settings)
+
+
+@router.patch("/teachers/{teacher_id}", response_model=TeacherOut)
+def update_teacher(
+    teacher_id: uuid.UUID,
+    payload: TeacherUpdate,
+    _: User = admin_guard,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    return academic_service.update_teacher(db, teacher_id, payload, settings=settings)
+
+
+@router.delete("/teachers/{teacher_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_teacher(
+    teacher_id: uuid.UUID,
+    admin_user: User = admin_guard,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    academic_service.delete_teacher(db, teacher_id, admin_user.id, settings=settings)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/allocations/teacher-student", response_model=List[TeacherStudentAllocationOut])

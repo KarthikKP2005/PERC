@@ -198,8 +198,18 @@ class LearningMaterialOut(BaseModel):
 class ParentInfoIn(BaseModel):
     email: str = Field(min_length=5, max_length=255)
     full_name: str = Field(min_length=2, max_length=255)
-    phone: Optional[str] = Field(default=None, max_length=50)
+    phone: str = Field(min_length=10, max_length=30)
     relationship: Literal["mother", "father", "guardian"] = "guardian"
+    password: Optional[str] = Field(default=None, min_length=8, max_length=128)
+
+    @model_validator(mode="after")
+    def validate_phone(self) -> "ParentInfoIn":
+        cleaned = self.phone.strip()
+        digits = "".join(ch for ch in cleaned if ch.isdigit())
+        if len(digits) < 10 or len(digits) > 15:
+            raise ValueError("Parent WhatsApp phone number must contain 10 to 15 digits.")
+        self.phone = cleaned
+        return self
 
 
 class StudentCreate(BaseModel):
@@ -216,6 +226,7 @@ class StudentCreate(BaseModel):
     subject_ids: List[uuid.UUID] = Field(default_factory=list)
     parent: Optional[ParentInfoIn] = None
     auth_user_id: Optional[uuid.UUID] = None
+    password: Optional[str] = Field(default=None, min_length=8, max_length=128)
 
     @model_validator(mode="after")
     def validate_education_board(self) -> "StudentCreate":
@@ -231,6 +242,9 @@ class StudentCreate(BaseModel):
 
 class StudentStatusUpdate(BaseModel):
     is_active: Optional[bool] = None
+    full_name: Optional[str] = Field(default=None, min_length=2, max_length=255)
+    password: Optional[str] = Field(default=None, min_length=8, max_length=128)
+    parent_phone: Optional[str] = Field(default=None, max_length=30)
     class_id: Optional[uuid.UUID] = None
     batch_name: Optional[str] = None
     education_board: Optional[EducationBoard] = None
@@ -245,6 +259,15 @@ class StudentStatusUpdate(BaseModel):
             self.other_board_name = cleaned
         elif self.education_board is not None:
             self.other_board_name = None
+        if self.parent_phone is not None:
+            cleaned_phone = self.parent_phone.strip()
+            if cleaned_phone:
+                digits = "".join(ch for ch in cleaned_phone if ch.isdigit())
+                if len(digits) < 10 or len(digits) > 15:
+                    raise ValueError("Parent WhatsApp phone number must contain 10 to 15 digits.")
+                self.parent_phone = cleaned_phone
+            else:
+                self.parent_phone = None
         return self
 
 
@@ -266,6 +289,7 @@ class StudentOut(BaseModel):
     is_active: bool
     subject_ids: List[uuid.UUID] = Field(default_factory=list)
     parent_names: List[str] = Field(default_factory=list)
+    parent_phones: List[str] = Field(default_factory=list)
 
 
 class TeacherCreate(BaseModel):
@@ -276,6 +300,17 @@ class TeacherCreate(BaseModel):
     subject_expertise: List[str] = Field(default_factory=list)
     qualification: Optional[str] = Field(default=None, max_length=255)
     auth_user_id: Optional[uuid.UUID] = None
+    password: Optional[str] = Field(default=None, min_length=8, max_length=128)
+
+
+class TeacherUpdate(BaseModel):
+    full_name: Optional[str] = Field(default=None, min_length=2, max_length=255)
+    phone: Optional[str] = Field(default=None, max_length=50)
+    is_active: Optional[bool] = None
+    employee_code: Optional[str] = Field(default=None, max_length=50)
+    subject_expertise: Optional[List[str]] = None
+    qualification: Optional[str] = Field(default=None, max_length=255)
+    password: Optional[str] = Field(default=None, min_length=8, max_length=128)
 
 
 class TeacherOut(BaseModel):
@@ -352,6 +387,8 @@ class TeacherAssignedStudentOut(BaseModel):
     batch_name: Optional[str] = None
     subject_id: uuid.UUID
     subject_name: str
+    parent_name: Optional[str] = None
+    parent_phone: Optional[str] = None
 
 
 class TeacherAcademicBundleOut(BaseModel):

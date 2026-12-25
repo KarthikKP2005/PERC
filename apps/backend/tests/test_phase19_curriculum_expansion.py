@@ -247,21 +247,19 @@ def test_phase19_complete_14_chapter_cbse_expansion_idempotency_and_progression(
         assert tea_bundle["chapters"][8]["unit_number"] == 3
         assert tea_bundle["chapters"][8]["unit_marks"] == 12
 
-        # Student bundle: sees 14 Maths + 14 Science chapters in syllabus order; Ch 2-14 stay LOCKED!
+        # Student bundle: sees 14 Maths + 14 Science chapters in syllabus order; all published chapters unlocked!
         stu_bundle = client.get("/api/v1/student/academic", headers=stu_hdr).json()
         math_stu = [c for c in stu_bundle["chapters"] if c["subject_id"] == math["id"]]
         sci_stu = [c for c in stu_bundle["chapters"] if c["subject_id"] == sci["id"]]
         assert len(math_stu) == 14 and len(sci_stu) == 14
-        assert math_stu[0]["is_unlocked"] is True
-        assert all(c["is_unlocked"] is False for c in math_stu[1:])
-        assert sci_stu[0]["is_unlocked"] is True
-        assert all(c["is_unlocked"] is False for c in sci_stu[1:])
+        assert all(c["is_unlocked"] is True for c in math_stu)
+        assert all(c["is_unlocked"] is True for c in sci_stu)
         assert sci_stu[10]["unit_name"] == "Effects of Current"
         assert sci_stu[10]["unit_marks"] == 13
 
-        # Direct API attempt to open newly added locked Chapter 2 returns 403
-        r_locked = client.get(f"/api/v1/student/chapters/{math_stu[1]['id']}", headers=stu_hdr)
-        assert r_locked.status_code == 403
+        # Direct API access to Chapter 2 now succeeds (sequential lock removed)
+        r_ch2 = client.get(f"/api/v1/student/chapters/{math_stu[1]['id']}", headers=stu_hdr)
+        assert r_ch2.status_code == 200
 
         # Admin archive/restore still works on subjects cleanly
         assert client.post(f"/api/v1/admin/subjects/{math['id']}/archive", headers=admin_hdr).status_code == 200

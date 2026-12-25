@@ -204,15 +204,52 @@ def recalculate_student_concept_performance(
     return computed
 
 
+def _fetch_concept_attempt_records_batch(
+    db: Session, student_id: uuid.UUID, concept_ids: Iterable[uuid.UUID]
+) -> Dict[uuid.UUID, List[Dict[str, Any]]]:
+    ids = list(set(concept_ids))
+    if not ids:
+        return {}
+    rows = db.execute(
+        select(
+            Question.concept_id,
+            StudentAnswer.question_id,
+            StudentAnswer.is_correct,
+            StudentAnswer.time_taken_seconds,
+            StudentAnswer.answered_at,
+            Question.difficulty,
+            Question.question_type,
+        )
+        .join(Question, StudentAnswer.question_id == Question.id)
+        .where(
+            StudentAnswer.student_id == student_id,
+            Question.concept_id.in_(ids),
+            StudentAnswer.is_correct.is_not(None),
+        )
+        .order_by(StudentAnswer.answered_at.asc())
+    ).all()
+    grouped: Dict[uuid.UUID, List[Dict[str, Any]]] = {cid: [] for cid in ids}
+    for c_id, q_id, is_corr, t_sec, ans_at, diff, q_type in rows:
+        grouped[c_id].append(
+            {
+                "question_id": q_id,
+                "is_correct": is_corr,
+                "time_taken_seconds": t_sec or 0,
+                "answered_at": ans_at,
+                "difficulty": diff,
+                "question_type": q_type,
+            }
+        )
+    return grouped
+
+
 def _build_concept_breakdown(
-    db: Session,
-    student_id: uuid.UUID,
     concept: Concept,
     chapter: Chapter,
     subject: Subject,
+    records: List[Dict[str, Any]],
     calculator: RuleBasedMasteryCalculator,
 ) -> ConceptMasteryBreakdownOut:
-    records = _fetch_concept_attempt_records(db, student_id, concept.id)
     metrics = calculator.compute(records)
     return ConceptMasteryBreakdownOut(
         concept_id=concept.id,
@@ -276,97 +313,132 @@ def get_student_progress(
     )
     # Show active enrolled subjects, plus archived subjects if historical attempts exist
     subjects = [s for s in all_mapped_subjects if s.is_active or s.id in attempted_subj_ids]
+    target_subject_ids = [s.id for s in subjects]
 
     concept_breakdowns: List[ConceptMasteryBreakdownOut] = []
     subject_perf_out: List[SubjectPerformanceOut] = []
     chapter_prog_out: List[ChapterProgressOut] = []
 
-    for subj in subjects:
-        from app.services.chapter_mastery_service import ensure_student_subject_progression
-        mastery_rows = ensure_student_subject_progression(db, student.id, subj.id)
-        mastery_by_ch = {m.chapter_id: m for m in mastery_rows}
-        chapters = list(
+    if target_subject_ids:
+        from app.services.chapter_mastery_service import ensure_all_student_progressions
+
+        mastery_by_ch = ensure_all_student_progressions(db, student.id)
+        archived_subj_ids = [s.id for s in subjects if not s.is_active]
+        if archived_subj_ids:
+            for m in db.scalars(
+                select(StudentChapterMastery).where(
+                    StudentChapterMastery.student_id == student.id,
+                    StudentChapterMastery.subject_id.in_(archived_subj_ids),
+                )
+            ).all():
+                mastery_by_ch[m.chapter_id] = m
+
+        all_chapters = list(
             db.scalars(
                 select(Chapter)
                 .where(
-                    Chapter.subject_id == subj.id,
+                    Chapter.subject_id.in_(target_subject_ids),
                     Chapter.is_published.is_(True),
                     Chapter.is_active.is_(True),
                 )
-                .order_by(Chapter.chapter_number.asc())
+                .order_by(Chapter.subject_id.asc(), Chapter.chapter_number.asc())
             ).all()
         )
-        subj_attempted = 0
-        subj_correct = 0
-        subj_mastered = 0
-        subj_core_total = 0
+        chapters_by_subj: Dict[uuid.UUID, List[Chapter]] = {sid: [] for sid in target_subject_ids}
+        for ch in all_chapters:
+            chapters_by_subj[ch.subject_id].append(ch)
 
-        for ch in chapters:
-            concepts = list(
+        all_chapter_ids = [ch.id for ch in all_chapters]
+        all_concepts = (
+            list(
                 db.scalars(
                     select(Concept)
                     .where(
-                        Concept.chapter_id == ch.id,
+                        Concept.chapter_id.in_(all_chapter_ids),
                         Concept.is_active.is_(True),
                         Concept.syllabus_status != "archived",
                     )
-                    .order_by(Concept.order_index.asc())
+                    .order_by(Concept.chapter_id.asc(), Concept.order_index.asc())
                 ).all()
             )
-            ch_core_concepts = [c for c in concepts if c.syllabus_status == "active"]
-            ch_mastered = 0
-            ch_taught = 0
+            if all_chapter_ids
+            else []
+        )
+        concepts_by_ch: Dict[uuid.UUID, List[Concept]] = {cid: [] for cid in all_chapter_ids}
+        for c in all_concepts:
+            concepts_by_ch[c.chapter_id].append(c)
 
-            taught_set = set(
-                db.scalars(
-                    select(ConceptTeachingProgress.concept_id).where(
-                        ConceptTeachingProgress.class_id == subj.class_id,
-                        ConceptTeachingProgress.is_completed.is_(True),
+        all_class_ids = list({s.class_id for s in subjects if s.class_id is not None})
+        taught_by_class: Dict[uuid.UUID, set] = {cid: set() for cid in all_class_ids}
+        if all_class_ids:
+            for cls_id, con_id in db.execute(
+                select(ConceptTeachingProgress.class_id, ConceptTeachingProgress.concept_id).where(
+                    ConceptTeachingProgress.class_id.in_(all_class_ids),
+                    ConceptTeachingProgress.is_completed.is_(True),
+                )
+            ).all():
+                taught_by_class.setdefault(cls_id, set()).add(con_id)
+
+        records_by_concept = _fetch_concept_attempt_records_batch(
+            db, student.id, [c.id for c in all_concepts]
+        )
+
+        for subj in subjects:
+            subj_attempted = 0
+            subj_correct = 0
+            subj_mastered = 0
+            subj_core_total = 0
+            taught_set = taught_by_class.get(subj.class_id, set())
+
+            for ch in chapters_by_subj.get(subj.id, []):
+                concepts = concepts_by_ch.get(ch.id, [])
+                ch_core_concepts = [c for c in concepts if c.syllabus_status == "active"]
+                ch_mastered = 0
+                ch_taught = 0
+
+                for c in concepts:
+                    breakdown = _build_concept_breakdown(
+                        c, ch, subj, records_by_concept.get(c.id, []), calculator
                     )
-                ).all()
-            )
+                    concept_breakdowns.append(breakdown)
+                    subj_attempted += breakdown.attempted_count
+                    subj_correct += breakdown.correct_count
+                    if c.syllabus_status == "active":
+                        if breakdown.mastery_status == "strong":
+                            ch_mastered += 1
+                        if c.id in taught_set:
+                            ch_taught += 1
 
-            for c in concepts:
-                breakdown = _build_concept_breakdown(db, student.id, c, ch, subj, calculator)
-                concept_breakdowns.append(breakdown)
-                subj_attempted += breakdown.attempted_count
-                subj_correct += breakdown.correct_count
-                if c.syllabus_status == "active":
-                    if breakdown.mastery_status == "strong":
-                        ch_mastered += 1
-                    if c.id in taught_set:
-                        ch_taught += 1
+                total_core = len(ch_core_concepts)
+                subj_core_total += total_core
+                subj_mastered += ch_mastered
+                scm = mastery_by_ch.get(ch.id)
+                chapter_prog_out.append(
+                    ChapterProgressOut(
+                        chapter_id=ch.id,
+                        chapter_title=ch.title,
+                        subject_name=subj.name,
+                        total_core_concepts=total_core,
+                        mastered_concepts=ch_mastered,
+                        student_mastery_pct=round((ch_mastered / total_core) * 100.0, 2) if total_core else 0.0,
+                        teaching_completed_concepts=ch_taught,
+                        teaching_completion_pct=round((ch_taught / total_core) * 100.0, 2) if total_core else 0.0,
+                        is_unlocked=bool(scm.is_unlocked) if scm is not None else True,
+                        is_passed=bool(scm.is_passed) if scm is not None else False,
+                        chapter_mastery_pct=float(scm.best_mastery_pct) if scm is not None else 0.0,
+                    )
+                )
 
-            total_core = len(ch_core_concepts)
-            subj_core_total += total_core
-            subj_mastered += ch_mastered
-            scm = mastery_by_ch.get(ch.id)
-            chapter_prog_out.append(
-                ChapterProgressOut(
-                    chapter_id=ch.id,
-                    chapter_title=ch.title,
+            subject_perf_out.append(
+                SubjectPerformanceOut(
+                    subject_id=subj.id,
                     subject_name=subj.name,
-                    total_core_concepts=total_core,
-                    mastered_concepts=ch_mastered,
-                    student_mastery_pct=round((ch_mastered / total_core) * 100.0, 2) if total_core else 0.0,
-                    teaching_completed_concepts=ch_taught,
-                    teaching_completion_pct=round((ch_taught / total_core) * 100.0, 2) if total_core else 0.0,
-                    is_unlocked=bool(scm.is_unlocked) if scm is not None else False,
-                    is_passed=bool(scm.is_passed) if scm is not None else False,
-                    chapter_mastery_pct=float(scm.best_mastery_pct) if scm is not None else 0.0,
+                    attempted_questions=subj_attempted,
+                    accuracy_pct=round((subj_correct / subj_attempted) * 100.0, 2) if subj_attempted else None,
+                    mastered_concepts=subj_mastered,
+                    total_core_concepts=subj_core_total,
                 )
             )
-
-        subject_perf_out.append(
-            SubjectPerformanceOut(
-                subject_id=subj.id,
-                subject_name=subj.name,
-                attempted_questions=subj_attempted,
-                accuracy_pct=round((subj_correct / subj_attempted) * 100.0, 2) if subj_attempted else None,
-                mastered_concepts=subj_mastered,
-                total_core_concepts=subj_core_total,
-            )
-        )
 
     # Overall & practice accuracy (strictly evaluated answers only)
     total_attempted = sum(cb.attempted_count for cb in concept_breakdowns)
@@ -492,35 +564,40 @@ def get_student_weak_concepts(
     weak_items: List[WeakConceptDetailOut] = []
     insufficient_items: List[ConceptMasteryBreakdownOut] = []
 
+    weak_cbs: List[ConceptMasteryBreakdownOut] = []
     for cb in progress.concept_mastery:
         if not cb.is_sufficient_data:
             if cb.attempted_count > 0:
                 insufficient_items.append(cb)
             continue
-
         if cb.mastery_status not in ("requires_attention", "needs_improvement"):
             continue
+        weak_cbs.append(cb)
 
-        records = _fetch_concept_attempt_records(db, student_id, cb.concept_id)
-        incorrect_rows = db.execute(
+    if weak_cbs:
+        weak_concept_ids = [cb.concept_id for cb in weak_cbs]
+        records_by_concept = _fetch_concept_attempt_records_batch(db, student_id, weak_concept_ids)
+
+        incorrect_by_concept: Dict[uuid.UUID, List[IncorrectQuestionOut]] = {
+            cid: [] for cid in weak_concept_ids
+        }
+        seen_q_by_concept: Dict[uuid.UUID, set] = {cid: set() for cid in weak_concept_ids}
+        for q, ans_at in db.execute(
             select(Question, StudentAnswer.answered_at)
             .join(StudentAnswer, StudentAnswer.question_id == Question.id)
             .where(
                 StudentAnswer.student_id == student_id,
-                Question.concept_id == cb.concept_id,
+                Question.concept_id.in_(weak_concept_ids),
                 StudentAnswer.is_correct.is_(False),
             )
             .order_by(StudentAnswer.answered_at.desc())
-            .limit(5)
-        ).all()
-
-        seen_q = set()
-        incorrect_questions: List[IncorrectQuestionOut] = []
-        for q, ans_at in incorrect_rows:
-            if q.id in seen_q:
+        ).all():
+            bucket = incorrect_by_concept[q.concept_id]
+            seen = seen_q_by_concept[q.concept_id]
+            if len(bucket) >= 5 or q.id in seen:
                 continue
-            seen_q.add(q.id)
-            incorrect_questions.append(
+            seen.add(q.id)
+            bucket.append(
                 IncorrectQuestionOut(
                     question_id=q.id,
                     prompt=q.prompt,
@@ -531,77 +608,88 @@ def get_student_weak_concepts(
                 )
             )
 
-        candidates = list(
-            db.scalars(
-                select(Question).where(
-                    Question.concept_id == cb.concept_id,
-                    Question.is_active.is_(True),
-                    Question.question_type.in_(["mcq", "numerical"]),
-                )
-            ).all()
-        )
-        exp_map = {
-            e.question_id: int(e.exposure_count)
-            for e in db.scalars(
-                select(StudentQuestionExposure).where(
-                    StudentQuestionExposure.student_id == student_id,
-                    StudentQuestionExposure.concept_id == cb.concept_id,
-                )
-            ).all()
+        candidates_by_concept: Dict[uuid.UUID, List[Question]] = {
+            cid: [] for cid in weak_concept_ids
         }
-        rec_ids = recommender.select_questions(
-            [
-                {
-                    "id": q.id,
-                    "difficulty": q.difficulty,
-                    "question_type": q.question_type,
-                    "exposure_count": exp_map.get(q.id, 0),
-                }
-                for q in candidates
-            ],
-            records,
-            cb.mastery_status,
-            limit=4,
-        )
-        q_lookup = {q.id: q for q in candidates}
-        recommended = [
-            RecommendedQuestionOut(
-                id=q_lookup[qid].id,
-                concept_id=q_lookup[qid].concept_id,
-                prompt=q_lookup[qid].prompt,
-                difficulty=q_lookup[qid].difficulty,
-                question_type=q_lookup[qid].question_type,
+        for q in db.scalars(
+            select(Question).where(
+                Question.concept_id.in_(weak_concept_ids),
+                Question.is_active.is_(True),
+                Question.question_type.in_(["mcq", "numerical"]),
             )
-            for qid in rec_ids
-            if qid in q_lookup
-        ]
+        ).all():
+            candidates_by_concept[q.concept_id].append(q)
 
-        rev = db.scalar(
+        exp_map_by_concept: Dict[uuid.UUID, Dict[uuid.UUID, int]] = {
+            cid: {} for cid in weak_concept_ids
+        }
+        for e in db.scalars(
+            select(StudentQuestionExposure).where(
+                StudentQuestionExposure.student_id == student_id,
+                StudentQuestionExposure.concept_id.in_(weak_concept_ids),
+            )
+        ).all():
+            if e.concept_id in exp_map_by_concept:
+                exp_map_by_concept[e.concept_id][e.question_id] = int(e.exposure_count)
+
+        rev_by_concept: Dict[uuid.UUID, date] = {}
+        for rev in db.scalars(
             select(RevisionSchedule).where(
                 RevisionSchedule.student_id == student_id,
-                RevisionSchedule.concept_id == cb.concept_id,
+                RevisionSchedule.concept_id.in_(weak_concept_ids),
                 RevisionSchedule.status == "pending",
             )
-        )
-        suggestion = (
-            f"Review simple explanation and worked examples for {cb.concept_title}, then solve easier reinforcement questions."
-            if cb.mastery_status == "requires_attention"
-            else f"Revise quick notes and practice mixed medium variations for {cb.concept_title}."
-        )
+        ).all():
+            rev_by_concept.setdefault(rev.concept_id, rev.scheduled_for)
 
-        weak_items.append(
-            WeakConceptDetailOut(
-                concept_id=cb.concept_id,
-                concept_title=cb.concept_title,
-                subject_name=cb.subject_name,
-                chapter_title=cb.chapter_title,
-                metrics=cb,
-                incorrect_questions=incorrect_questions,
-                recommended_questions=recommended,
-                revision_suggestion=suggestion,
-                scheduled_revision_date=rev.scheduled_for if rev else None,
+        for cb in weak_cbs:
+            records = records_by_concept.get(cb.concept_id, [])
+            candidates = candidates_by_concept.get(cb.concept_id, [])
+            exp_map = exp_map_by_concept.get(cb.concept_id, {})
+            rec_ids = recommender.select_questions(
+                [
+                    {
+                        "id": q.id,
+                        "difficulty": q.difficulty,
+                        "question_type": q.question_type,
+                        "exposure_count": exp_map.get(q.id, 0),
+                    }
+                    for q in candidates
+                ],
+                records,
+                cb.mastery_status,
+                limit=4,
             )
-        )
+            q_lookup = {q.id: q for q in candidates}
+            recommended = [
+                RecommendedQuestionOut(
+                    id=q_lookup[qid].id,
+                    concept_id=q_lookup[qid].concept_id,
+                    prompt=q_lookup[qid].prompt,
+                    difficulty=q_lookup[qid].difficulty,
+                    question_type=q_lookup[qid].question_type,
+                )
+                for qid in rec_ids
+                if qid in q_lookup
+            ]
+            suggestion = (
+                f"Review simple explanation and worked examples for {cb.concept_title}, then solve easier reinforcement questions."
+                if cb.mastery_status == "requires_attention"
+                else f"Revise quick notes and practice mixed medium variations for {cb.concept_title}."
+            )
+            weak_items.append(
+                WeakConceptDetailOut(
+                    concept_id=cb.concept_id,
+                    concept_title=cb.concept_title,
+                    subject_name=cb.subject_name,
+                    chapter_title=cb.chapter_title,
+                    metrics=cb,
+                    incorrect_questions=incorrect_by_concept.get(cb.concept_id, []),
+                    recommended_questions=recommended,
+                    revision_suggestion=suggestion,
+                    scheduled_revision_date=rev_by_concept.get(cb.concept_id),
+                )
+            )
 
     from app.services.chapter_mastery_service import select_cumulative_revision_candidates
 
@@ -618,18 +706,20 @@ def get_student_weak_concepts(
     )
     cumulative_items: List[CumulativeRevisionQuestionOut] = []
     if active_subject_ids:
+        max_ch_by_subj = dict(
+            db.execute(
+                select(Chapter.subject_id, func.max(Chapter.chapter_number))
+                .where(
+                    Chapter.subject_id.in_(active_subject_ids),
+                    Chapter.is_published.is_(True),
+                    Chapter.is_active.is_(True),
+                )
+                .group_by(Chapter.subject_id)
+            ).all()
+        )
         raw_cands: List[Dict[str, Any]] = []
         for sid in active_subject_ids:
-            max_ch = (
-                db.scalar(
-                    select(func.max(Chapter.chapter_number)).where(
-                        Chapter.subject_id == sid,
-                        Chapter.is_published.is_(True),
-                        Chapter.is_active.is_(True),
-                    )
-                )
-                or 0
-            )
+            max_ch = max_ch_by_subj.get(sid) or 0
             if max_ch >= 1:
                 raw_cands.extend(
                     select_cumulative_revision_candidates(

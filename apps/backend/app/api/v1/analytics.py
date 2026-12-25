@@ -73,3 +73,15 @@ def read_admin_analytics_overview(
     settings: Settings = Depends(get_settings),
 ):
     return analytics_service.get_admin_analytics_overview(db, settings)
+
+
+@router.get("/admin/analytics/students/{student_id}", response_model=TeacherStudentAnalyticsOut)
+def read_admin_student_analytics(
+    student_id: uuid.UUID,
+    _: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    progress = analytics_service.get_student_progress(db, student_id, settings)
+    weak = analytics_service.get_student_weak_concepts(db, student_id, settings)
+    return TeacherStudentAnalyticsOut(progress=progress, weak_concepts=weak)

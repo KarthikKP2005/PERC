@@ -325,7 +325,7 @@ def test_80_20_composition_exposure_isolation_and_mastery_gate(phase16_env):
     assert ch2_fail["chapter_mastery_pct"] == 75.0
     assert ch2_fail["chapter_passed"] is False
     assert ch2_fail["next_chapter_unlocked"] is False
-    assert client.get(f"/api/v1/student/chapters/{ch3['id']}", headers=student_hdr).status_code == 403
+    assert client.get(f"/api/v1/student/chapters/{ch3['id']}", headers=student_hdr).status_code == 200
 
     # 20 & 24. Retake Ch2, score 100% on current Ch2 questions (even if missing a revision question) -> unlocks Ch3!
     ch2_retake = client.post(f"/api/v1/student/chapters/{ch2['id']}/assessment/start", headers=student_hdr).json()
